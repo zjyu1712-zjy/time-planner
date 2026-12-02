@@ -6,15 +6,29 @@
 scripts/planner [--state-dir PATH] [--bridge-app PATH] COMMAND
 ```
 
-默认数据目录 `~/Library/Application Support/TimePlanner`，默认原生程序 `~/Applications/TimePlannerBridge.app`。日期时间使用带时区的 RFC3339，例如 `2026-12-03T09:00:00+08:00`；仅日期使用 `2026-12-04`。下方日期仅为语法示例，执行前按用户所在地和实际日期生成。
+苹果原生流程的默认数据目录为 `~/Library/Application Support/TimePlanner`，默认原生程序为 `~/Applications/TimePlannerBridge.app`。`advise` 不创建该目录，也不调用该应用。日期时间使用带时区的 RFC3339，例如 `2030-06-03T09:00:00+08:00`；仅日期使用 `2030-06-04`。下方日期仅为语法示例，执行前按用户所在地和实际日期生成。
 
-## 连接
+## 滴答与健康：只读建议
+
+先按 [接入说明](integrations.md) 用宿主连接器读取授权数据，并在私有目录准备输入。CLI 不负责账户登录。以下命令只向标准输出返回 JSON：
+
+```sh
+scripts/planner advise --input /PRIVATE/PATH/advice-input.json
+scripts/planner advise --input /PRIVATE/PATH/advice-input.json --window 2030-06-03T09:00:00+08:00 2030-06-03T12:00:00+08:00
+scripts/planner advise --input /PRIVATE/PATH/advice-input.json --calendar-snapshot /PRIVATE/PATH/snapshot.json --window 2030-06-03T09:00:00+08:00 2030-06-03T12:00:00+08:00
+```
+
+没有 `--window` 时只输出任务排序与待确认信息，不编造可用时间。没有日历快照时会标明未核对日历冲突。可重复提供窗口；离线验证可提供 `--now RFC3339`。源任务日期默认只作为参考，只有明确的 `deadline_confirmed:true` 才作为硬截止。
+
+结果标记为 `advice_only`，不包含可执行写入指令，不能交给 `apply`。健康摘要缺失、陈旧或不完整会明确标记，任务建议仍可继续；本流程不修改滴答、健康、苹果提醒事项或日历。
+
+## 苹果原生连接
 
 ```
 scripts/planner doctor
 scripts/planner authorize
 scripts/planner setup
-scripts/planner snapshot --start 2026-12-03T00:00:00+08:00 --end 2026-12-10T00:00:00+08:00
+scripts/planner snapshot --start 2030-06-03T00:00:00+08:00 --end 2030-06-10T00:00:00+08:00
 ```
 
 `authorize` 会请求 macOS 原生日历与提醒事项权限。读取数据需要完整访问权限，程序仅修改专属容器。若 iCloud 来源不可用，应先解决同一 Apple 账户和系统 iCloud 同步设置；工具不会悄悄降级到「我的 Mac」本地日历。
@@ -22,8 +36,8 @@ scripts/planner snapshot --start 2026-12-03T00:00:00+08:00 --end 2026-12-10T00:0
 ## 任务和排程
 
 ```
-scripts/planner add "读完论文" --due 2026-12-04 --estimate 90 --priority 5
-scripts/planner plan --window 2026-12-03T09:00:00+08:00 2026-12-03T12:00:00+08:00
+scripts/planner add "读完论文" --due 2030-06-04 --estimate 90 --priority 5
+scripts/planner plan --window 2030-06-03T09:00:00+08:00 2030-06-03T12:00:00+08:00
 scripts/planner apply /ABSOLUTE/PATH/TO/GENERATED-PLAN.json
 scripts/planner complete TASK_ID
 scripts/planner reconcile --preview
@@ -56,7 +70,7 @@ scripts/planner config set /ABSOLUTE/PATH/TO/config.json
 ```json
 {
   "timezone":"Asia/Shanghai",
-  "windows":[["2026-12-03T09:00:00+08:00","2026-12-03T12:00:00+08:00"]],
+  "windows":[["2030-06-03T09:00:00+08:00","2030-06-03T12:00:00+08:00"]],
   "calendar_ids":null
 }
 ```

@@ -638,6 +638,12 @@ def parser():
     root.add_argument("--state-dir", type=Path, default=STATE_DIR, help=f"Private state directory (default: {STATE_DIR})")
     root.add_argument("--bridge-app", type=Path, default=BRIDGE_APP, help=f"Bridge app (default: {BRIDGE_APP})")
     commands = root.add_subparsers(dest="command", required=True)
+    advice = commands.add_parser("advise", help="produce read-only advice from host-fetched TickTick and Health JSON")
+    advice.add_argument("--input", type=Path, required=True, help="Minimized read-only integration input JSON")
+    advice.add_argument("--calendar-snapshot", type=Path, help="Optional existing calendar snapshot for conflict checking")
+    advice.add_argument("--window", nargs=2, action="append", metavar=("START", "END"),
+                        help="Explicit RFC3339 availability, repeatable; omitted means task advice only")
+    advice.add_argument("--now", metavar="RFC3339", help="As-of time for reproducible offline advice")
     commands.add_parser("doctor", help="report EventKit permissions without prompting")
     commands.add_parser("authorize", help="ask macOS for EventKit full access")
     commands.add_parser("setup", help="create or find the dedicated iCloud list and calendar")
@@ -684,7 +690,20 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        response = action(Runtime(args.state_dir, args.bridge_app), args)
+        if args.command == "advise":
+            from planner_advice import generate_advice
+            response = generate_advice(
+                json_object(args.input), windows=args.window,
+                now=timestamp(args.now) if args.now else None,
+                calendar_snapshot=json_object(args.calendar_snapshot) if args.calendar_snapshot else None,
+            )
+        else:
+            if args.command == "apply":
+                value = json_object(args.plan_path)
+                if (value.get("schema") in ("time-planner.advice.v1", "time-planner.advice-input.v1")
+                        or value.get("mode") == "advice_only" or value.get("read_only") is True):
+                    raise PlannerError("Read-only advice cannot be applied as a write plan.", "advice_read_only")
+            response = action(Runtime(args.state_dir, args.bridge_app), args)
     except PlannerError as exc:
         response = exc.response
     except (OSError, UnicodeError, OverflowError) as exc:

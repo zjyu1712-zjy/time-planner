@@ -25,6 +25,8 @@ class PlannerError(ValueError):
 def timestamp(value):
     if not isinstance(value, str) or not STAMP_RE.fullmatch(value):
         raise PlannerError(f"Expected an RFC3339 date-time with UTC offset, got {value!r}.")
+    if not value.endswith("Z") and (int(value[-5:-3]) > 23 or int(value[-2:]) > 59):
+        raise PlannerError(f"Invalid UTC offset in date-time {value!r}.")
     try:
         return datetime.fromisoformat(value).astimezone(UTC)
     except ValueError as exc:
@@ -296,7 +298,7 @@ def block_operations(task, wanted, editable, zone):
     return operations, [delete_operation(event) for _, _, event in remaining]
 
 
-def build_plan(snapshot, windows, now, zone):
+def build_plan(snapshot, windows, now, zone, *, task_order=None):
     tasks, events = records(snapshot)
     known = {task["task_id"] for task in tasks}
     editable = {task_id: [] for task_id in known}
@@ -326,10 +328,18 @@ def build_plan(snapshot, windows, now, zone):
 
     alarms = active_deadline_alarms(tasks)
     active = [(task, task_deadline(task, zone)) for task in tasks if not task["completed"]]
-    active.sort(key=lambda pair: (
-        pair[1] or datetime.max.replace(tzinfo=UTC),
-        pair[0].get("priority") or 10, pair[0]["task_id"],
-    ))
+    if task_order is None:
+        active.sort(key=lambda pair: (
+            pair[1] or datetime.max.replace(tzinfo=UTC),
+            pair[0].get("priority") or 10, pair[0]["task_id"],
+        ))
+    else:
+        active_ids = {task["task_id"] for task, _ in active}
+        if (not isinstance(task_order, list) or any(not isinstance(item, str) for item in task_order)
+                or len(task_order) != len(active_ids) or set(task_order) != active_ids):
+            raise PlannerError("Explicit task order must name each active task exactly once.")
+        ranks = {task_id: index for index, task_id in enumerate(task_order)}
+        active.sort(key=lambda pair: ranks[pair[0]["task_id"]])
 
     task_results = []
     deletes = [delete_operation(event) for task in tasks if task["completed"]

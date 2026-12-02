@@ -1,4 +1,4 @@
 interface:
   display_name: "时间规划助手"
-  short_description: "根据任务与固定日程安排时间，通过苹果日历和提醒事项同步到 iPhone"
-  default_prompt: "用 $time-planner 读取我的任务和日程，安排今天剩余的时间。"
+  short_description: "结合滴答任务、授权健康摘要和日程提供只读规划建议，支持独立的苹果安排流程"
+  default_prompt: "用 $time-planner 读取我的滴答任务和可用健康摘要，先给今天的规划建议，不修改任何应用数据。"
