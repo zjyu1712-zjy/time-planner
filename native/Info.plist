@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>TimePlannerBridge</string>
+    <key>CFBundleIdentifier</key><string>local.timeplanner.bridge</string>
+    <key>CFBundleName</key><string>TimePlannerBridge</string>
+    <key>CFBundleDisplayName</key><string>时间规划</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>时间规划读取日历以避开已有事项，并在专属日历中保存时间块和开始提醒。</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>时间规划读取和更新专属提醒事项清单中的任务、截止日期和提醒。</string>
+</dict>
+</plist>

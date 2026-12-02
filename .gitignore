@@ -1,0 +1,11 @@
+.build/
+__pycache__/
+*.pyc
+.runtime/
+.DS_Store
+dist/
+.env
+.env.*
+!.env.example
+*.log
+*.app/

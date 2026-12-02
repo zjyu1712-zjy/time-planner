@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""Launch the Time Planner command line."""
+
+from time_planner import main
+
+raise SystemExit(main())
