@@ -6,7 +6,19 @@
 scripts/planner [--state-dir PATH] [--bridge-app PATH] COMMAND
 ```
 
-苹果原生流程的默认数据目录为 `~/Library/Application Support/TimePlanner`，默认原生程序为 `~/Applications/TimePlannerBridge.app`。`advise` 不创建该目录，也不调用该应用。日期时间使用带时区的 RFC3339，例如 `2030-06-03T09:00:00+08:00`；仅日期使用 `2030-06-04`。下方日期仅为语法示例，执行前按用户所在地和实际日期生成。
+苹果原生流程的默认数据目录为 `~/Library/Application Support/TimePlanner`，默认原生程序为 `~/Applications/TimePlannerBridge.app`。`advise` 不创建该目录，也不调用该应用。`workspace` 管理同目录内独立的私有规划记录；`workspace show` 和 `overview` 只读且不创建目录，均不启动原生程序。日期时间使用带时区的 RFC3339，例如 `2030-06-03T09:00:00+08:00`；仅日期使用 `2030-06-04`。下方日期仅为语法示例，执行前按用户所在地和实际日期生成。
+
+## 背景、草稿与今日／本周
+
+完整意图规则、JSON 示例与撤回边界见 [私有记录说明](workspace.md)。`show` 是 workspace 输入中的 action，不是 CLI 子命令：
+
+```sh
+scripts/planner workspace --input /PRIVATE/PATH/workspace-command.json
+scripts/planner overview --input /PRIVATE/PATH/overview-input.json --period today
+scripts/planner overview --input /PRIVATE/PATH/overview-input.json --period week
+```
+
+本机草稿与采纳状态不产生应用记录或手机通知。长期偏好需明确“记住”；临时背景需有效期。新命令的输入与输出均不能当成原生写入计划。滴答的明确写入由宿主工具完成，见 [接入说明](integrations.md)，不是 `apply` 的用途。
 
 ## 滴答与健康：只读建议
 
@@ -44,7 +56,9 @@ scripts/planner reconcile --preview
 scripts/planner reconcile
 ```
 
-`add` 直接创建提醒事项；`plan` 只生成计划文件；`apply` 才写入时间块。`plan` 可重复给出 `--window START END`，可用 `--snapshot PATH` 和 `--now RFC3339` 对离线快照推演。只使用工具实际返回的计划路径和标识，不臆造。
+只有明确的苹果应用指令才执行写命令，采纳本机草稿不触发这些操作。`add` 直接创建专属清单中的提醒事项；`plan` 只生成计划文件；`apply` 才写入时间块。`plan` 可重复给出 `--window START END`，可用 `--snapshot PATH` 和 `--now RFC3339` 对离线快照推演。只使用工具实际返回的计划路径和标识，不臆造。
+
+现有桥接的日历块必须关联专属提醒事项中的任务，不支持独立会议或把滴答任务直接写入日历；不能为绕过此限制暗中新建提醒事项。短期一次提醒可明确使用 `--estimate 0 --remaining 0`，避免当成待排程的长期工作；到时不自动完成或删除。`complete` 还会清理该任务未来可编辑的关联时间块，不能把这种连带清理藏在仅完成提醒事项的操作中。
 
 若上次写入超时，下次写入会先核对原请求及迟到响应，再恢复已保存条目的原生 ID。返回 `previous_write_unknown` 表示上次结果仍不确定：保留返回的回执/响应路径，先查看回执及最新快照，不删除回执、不重复创建条目来绕过保护。只读查询仍可使用。
 

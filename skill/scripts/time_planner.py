@@ -633,11 +633,18 @@ def action(runtime, args):
 
 def parser():
     root = argparse.ArgumentParser(
-        description="Plan tasks from Apple Reminders and Calendar using explicit working windows.",
+        description="Keep private planning drafts, summarize connected sources, and explicitly manage Apple tasks.",
     )
     root.add_argument("--state-dir", type=Path, default=STATE_DIR, help=f"Private state directory (default: {STATE_DIR})")
     root.add_argument("--bridge-app", type=Path, default=BRIDGE_APP, help=f"Bridge app (default: {BRIDGE_APP})")
     commands = root.add_subparsers(dest="command", required=True)
+    workspace = commands.add_parser("workspace", help="read or update private planning context and drafts; never write to apps")
+    workspace.add_argument("--input", type=Path, required=True, help="Private workspace command JSON")
+    workspace.add_argument("--now", metavar="RFC3339", help="As-of time for reproducible local operations")
+    overview = commands.add_parser("overview", help="read-only today/week view of host-fetched sources and private drafts")
+    overview.add_argument("--input", type=Path, required=True, help="Minimized overview input JSON")
+    overview.add_argument("--period", choices=("today", "week"), default="today")
+    overview.add_argument("--now", metavar="RFC3339", help="As-of time for reproducible offline views")
     advice = commands.add_parser("advise", help="produce read-only advice from host-fetched TickTick and Health JSON")
     advice.add_argument("--input", type=Path, required=True, help="Minimized read-only integration input JSON")
     advice.add_argument("--calendar-snapshot", type=Path, help="Optional existing calendar snapshot for conflict checking")
@@ -690,7 +697,16 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        if args.command == "advise":
+        if args.command == "workspace":
+            from planner_workspace import workspace_command
+            response = workspace_command(args.state_dir, json_object(args.input),
+                                         now=timestamp(args.now) if args.now else None)
+        elif args.command == "overview":
+            from planner_overview import generate_overview
+            from planner_workspace import read_workspace
+            response = generate_overview(json_object(args.input), read_workspace(args.state_dir),
+                                         period=args.period, now=timestamp(args.now) if args.now else None)
+        elif args.command == "advise":
             from planner_advice import generate_advice
             response = generate_advice(
                 json_object(args.input), windows=args.window,
@@ -700,9 +716,14 @@ def main(argv=None):
         else:
             if args.command == "apply":
                 value = json_object(args.plan_path)
-                if (value.get("schema") in ("time-planner.advice.v1", "time-planner.advice-input.v1")
+                if (value.get("schema") in (
+                        "time-planner.advice.v1", "time-planner.advice-input.v1",
+                        "time-planner.workspace-command.v1", "time-planner.workspace.v1",
+                        "time-planner.overview-input.v1", "time-planner.overview.v1", "time-planner.draft.v1",
+                    )
                         or value.get("mode") == "advice_only" or value.get("read_only") is True):
-                    raise PlannerError("Read-only advice cannot be applied as a write plan.", "advice_read_only")
+                    raise PlannerError("Advice, private drafts and overviews cannot be applied as app write plans.",
+                                       "advice_read_only")
             response = action(Runtime(args.state_dir, args.bridge_app), args)
     except PlannerError as exc:
         response = exc.response

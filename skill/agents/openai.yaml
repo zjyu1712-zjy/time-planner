@@ -1,4 +1,4 @@
 interface:
   display_name: "时间规划助手"
-  short_description: "结合滴答任务、授权健康摘要和日程提供只读规划建议，支持独立的苹果安排流程"
-  default_prompt: "用 $time-planner 读取我的滴答任务和可用健康摘要，先给今天的规划建议，不修改任何应用数据。"
+  short_description: "汇总滴答和苹果日程，管理规划背景、草稿与采纳状态，仅按明确指令保存到应用"
+  default_prompt: "用 $time-planner 汇总我的任务、有效背景和已采纳安排，给出今天的规划建议，先不修改应用数据。"
