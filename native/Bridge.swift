@@ -11,6 +11,10 @@ final class Bridge {
     func perform(_ request: JSON) async throws -> JSON {
         switch request["action"] as? String {
         case "doctor": return doctor()
+        case "authorize-calendar": return await authorizeCalendar()
+        case "setup-calendar": return try setupCalendar()
+        case "calendar-snapshot": return try calendarSnapshot(request)
+        case "calendar-apply": return try calendarApply(request)
         case "authorize":
             var errors: [String: String] = [:]
             if EKEventStore.authorizationStatus(for: .event) != .fullAccess {
@@ -29,6 +33,85 @@ final class Bridge {
         case "apply": return try await apply(request)
         default: throw BridgeError("invalid_request", "Unknown action.")
         }
+    }
+
+    func requireCalendarAccess() throws {
+        guard permission(.event) == "full_access" else {
+            throw BridgeError("permission_required", "Full access to Calendar is required.",
+                              ["permissions": ["events": permission(.event)]])
+        }
+    }
+
+    func calendarContainer() throws -> EKCalendar {
+        let found = matching(.event)
+        guard found.count <= 1 else {
+            throw BridgeError("ownership_conflict", "More than one iCloud calendar has the planner calendar name.")
+        }
+        guard let calendar = found.first, calendar.allowsContentModifications else {
+            throw BridgeError("setup_required", "One writable iCloud planning calendar is required. Run calendar setup.")
+        }
+        return calendar
+    }
+
+    private func authorizeCalendar() async -> JSON {
+        var errors: [String: String] = [:]
+        if EKEventStore.authorizationStatus(for: .event) != .fullAccess {
+            do { _ = try await store.requestFullAccessToEvents() }
+            catch { errors["events"] = error.localizedDescription }
+        }
+        let access = permission(.event)
+        var result: JSON = ["permissions": ["events": access], "scope": "calendar_only"]
+        if access == "full_access" {
+            let plan = managed(.event)
+            result["calendars"] = store.calendars(for: .event).map { calendarJSON($0, plan: plan) }
+            if let plan { result["plan_calendar_id"] = plan.calendarIdentifier }
+        }
+        if !errors.isEmpty { result["authorization_errors"] = errors }
+        return result
+    }
+
+    private func setupCalendar() throws -> JSON {
+        try requireCalendarAccess()
+        let found = matching(.event)
+        guard found.count <= 1 else {
+            throw BridgeError("ownership_conflict", "More than one iCloud calendar has the planner calendar name.")
+        }
+        if let calendar = found.first {
+            guard calendar.allowsContentModifications else {
+                throw BridgeError("icloud_unavailable", "The iCloud planning calendar is read-only.")
+            }
+            return ["plan_calendar_id": calendar.calendarIdentifier, "scope": "calendar_only", "local_only": true]
+        }
+        let cloud = store.sources.filter(isCloud)
+        let writable = cloud.filter { source in source.calendars(for: .event).contains { $0.allowsContentModifications } }
+        let source = writable.count == 1 ? writable.first : (cloud.count == 1 ? cloud.first : nil)
+        guard let source else {
+            throw BridgeError("icloud_unavailable", "Could not identify one writable iCloud calendar account.")
+        }
+        let calendar = EKCalendar(for: .event, eventStore: store)
+        calendar.title = planCalendarName
+        calendar.source = source
+        do {
+            try store.saveCalendar(calendar, commit: true)
+        } catch {
+            store.reset()
+            throw BridgeError("icloud_unavailable", "Could not create the iCloud planning calendar: \(error.localizedDescription)")
+        }
+        store.reset()
+        let result = try calendarContainer()
+        return ["plan_calendar_id": result.calendarIdentifier, "scope": "calendar_only", "local_only": true]
+    }
+
+    private func calendarSnapshot(_ request: JSON) throws -> JSON {
+        try requireCalendarAccess()
+        let plan = try calendarContainer()
+        let calendars = try selectedCalendars(request, plan: plan)
+        let (start, end) = validRange(request)!
+        let found = events(from: start, to: end, calendars: calendars)
+            .sorted { ($0.startDate, eventID($0)) < ($1.startDate, eventID($1)) }
+        return ["scope": "calendar_only", "events": found.map { eventJSON($0, plan: plan) },
+                "calendars": store.calendars(for: .event).map { calendarJSON($0, plan: plan) },
+                "plan_calendar_id": plan.calendarIdentifier, "captured_at": instant(Date())]
     }
 
     private func permission(_ type: EKEntityType) -> String {
@@ -254,6 +337,21 @@ func ownedBlock(_ event: EKEvent, plan: EKCalendar) -> JSON? {
 }
 
 func eventJSON(_ event: EKEvent, plan: EKCalendar) -> JSON {
+    if let standalone = ownedStandaloneEvent(event, plan: plan) {
+        let values = standaloneEventFields(event)
+        var fields: JSON = [
+            "id": eventID(event), "event_id": standalone["event_id"]!, "standalone": true,
+            "block_id": null, "task_id": null, "title": event.title ?? "",
+            "start": instant(event.startDate), "end": instant(event.endDate),
+            "all_day": event.isAllDay, "busy": event.availability != .free && event.status != .canceled,
+            "managed": false, "locked": unsupportedStandalone(event), "alarms": standaloneAlarms(event.alarms ?? []),
+            "notes": values["notes"]!, "location": values["location"]!, "timezone": values["timezone"]!,
+            "recurring": event.hasRecurrenceRules, "detached": event.isDetached,
+            "has_attendees": !(event.attendees ?? []).isEmpty
+        ]
+        fields["fingerprint"] = fingerprint(fields.merging(values) { _, value in value })
+        return fields
+    }
     let metadata = ownedBlock(event, plan: plan)
     let locked = metadata.map {
         event.hasRecurrenceRules || event.isDetached || event.isAllDay ||

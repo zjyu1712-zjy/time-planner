@@ -54,7 +54,7 @@ scripts/planner advise --input /PRIVATE/PATH/advice-input.json --calendar-snapsh
 
 日期只是格式示例。`--window` 可重复，必须来自用户可用时间。没有窗口时输出排序和 `needs_availability:true`；需要时间表时再问。`--now RFC3339` 用于离线可复现验证，日常建议使用实际当前时间。
 
-原生日历已接通时，可以使用现有只读 `snapshot` 得到忙闲；快照必须覆盖窗口及前后各 10 分钟，且包含合法的采集时间 `captured_at`。超过 24 小时的快照会标为旧数据，应刷新后再依赖其忙闲结果。所有已有托管时间块也作为忙碌时间保留，不在此模式下移动或清理。没有快照时明确“日历冲突尚未核对”；不要为了只读建议执行 `authorize` / `setup` 或新建容器。
+原生日历已接通时，可以使用只读 `calendar snapshot` 得到纯日历忙闲，或使用原有含任务的 `snapshot`；快照必须覆盖窗口及前后各 10 分钟，且包含合法的采集时间 `captured_at`。超过 24 小时的快照会标为旧数据，应刷新后再依赖其忙闲结果。所有已有托管时间块也作为忙碌时间保留，不在此模式下移动或清理。没有快照时明确“日历冲突尚未核对”；不要为了只读建议执行 `authorize` / `setup`、`calendar authorize` / `setup` 或新建容器。
 
 输出为 `schema:"time-planner.advice.v1"`、`mode:"advice_only"`、`read_only:true`，含任务、建议时间块、容量、健康上下文和警告。任务保留 `source_dates`，并用 `source_due` / `source_due_date` 与 `due` / `due_date` 区分源日期和已确认的硬截止。它不含写入指令，不能交给 `apply`，也不支持滴答任务到苹果任务的自动迁移。
 
@@ -74,3 +74,5 @@ scripts/planner advise --input /PRIVATE/PATH/advice-input.json --calendar-snapsh
 7. 核对实际响应；需要时回读确认目标和字段。通过 workspace 的 `external.record` 保存最少必要的指令、实际 ID、动作与 saved / unknown / failed 状态。修改操作另在私有目录保留必要的写前字段以便核对撤回，不存入公开仓库。结果未知时先查状态，停止自动重试创建。
 
 只维护任务在原来源中的事实；不自动镜像到苹果提醒事项或日历。跨应用另建记录需要用户明确要求且接口实际支持。撤回遵循 [私有记录说明](workspace.md) 的外部回执规则：本机 `undo` 本身不会改滴答。
+
+用户明确要求“把这项滴答任务的执行时段加入苹果日历”时，按 [独立日历说明](calendar.md) 另建日历事件，保留滴答任务作为任务来源；不改其截止、不新建苹果提醒事项，不自动联动两边的完成或改期。只读建议或本机采纳本身不触发这一步。

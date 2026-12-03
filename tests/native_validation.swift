@@ -93,6 +93,75 @@ struct NativeValidation {
               "reject cyclic block swaps before any mutation")
         check(mutationStatus(exists: false, identical: false, expected: nil, current: nil, nativeID: "deleted") == nil,
               "reject creation when an explicit native ID has gone missing")
+        let standalone: JSON = ["op": "create_event", "event_id": "standalone", "title": "Meeting",
+                                "start": "2030-02-28T23:30:00+08:00", "end": "2030-03-01T00:30:00+08:00"]
+        let calendarRequest: JSON = ["action": "calendar-apply", "expected_plan_calendar_id": "calendar",
+                                     "operation": standalone]
+        check(!rejected(calendarRequest), "accept standalone event without task identity or alarm")
+        check(!rejected(["action": "authorize-calendar"]), "accept calendar-only authorization")
+        check(!rejected(["action": "setup-calendar"]), "accept calendar-only setup")
+        check(!rejected(["action": "calendar-snapshot", "start": standalone["start"]!, "end": standalone["end"]!]),
+              "accept calendar-only snapshot")
+        var taskLeak = standalone
+        taskLeak["task_id"] = "unwanted-reminder"
+        check(rejected(["action": "calendar-apply", "expected_plan_calendar_id": "calendar", "operation": taskLeak]),
+              "standalone writes reject task identities")
+        check(rejected(["action": "calendar-apply", "operation": standalone]), "require expected calendar identity")
+        var badAlarm = standalone
+        badAlarm["alarm_minutes"] = true
+        check(rejected(["action": "calendar-apply", "expected_plan_calendar_id": "calendar", "operation": badAlarm]),
+              "standalone alarm rejects boolean")
+        var clearAlarm = standalone
+        clearAlarm["alarm_minutes"] = NSNull()
+        check(!rejected(["action": "calendar-apply", "expected_plan_calendar_id": "calendar", "operation": clearAlarm]),
+              "standalone explicit no-alarm is valid")
+        let update: JSON = ["op": "update_event", "event_id": "standalone", "id": "native",
+                            "expected_fingerprint": "fingerprint", "notes": NSNull()]
+        check(!rejected(["action": "calendar-apply", "expected_plan_calendar_id": "calendar", "operation": update]),
+              "allow explicit partial update and clearing notes")
+        var noGuard = update
+        noGuard.removeValue(forKey: "expected_fingerprint")
+        check(rejected(["action": "calendar-apply", "expected_plan_calendar_id": "calendar", "operation": noGuard]),
+              "update requires fingerprint")
+        var loneStart = update
+        loneStart["start"] = standalone["start"]
+        check(rejected(["action": "calendar-apply", "expected_plan_calendar_id": "calendar", "operation": loneStart]),
+              "updated time bounds must be paired")
+        let deletion: JSON = ["op": "delete_event", "event_id": "standalone", "id": "native",
+                              "expected_fingerprint": "fingerprint"]
+        check(!rejected(["action": "calendar-apply", "expected_plan_calendar_id": "calendar", "operation": deletion]),
+              "allow guarded standalone deletion")
+        let standaloneMeta: JSON = ["kind": "standalone_event", "event_id": "standalone",
+                                    "saved_start": instant(a), "saved_end": instant(b)]
+        let standaloneNotes = withMetadata(withMetadata("Literal block example", [
+            "block_id": "not-a-block", "task_id": "not-a-task", "locked": false,
+            "saved_start": instant(a), "saved_end": instant(b)]), standaloneMeta)
+        check(splitNotes(standaloneNotes, kind: .event).metadata?["event_id"] as? String == "standalone",
+              "standalone metadata has an independent identity")
+        check(splitNotes(standaloneNotes, kind: .block).metadata == nil,
+              "standalone envelope prevents literal earlier block metadata from claiming ownership")
+        check(splitNotes(standaloneNotes, kind: .task).metadata == nil,
+              "standalone event cannot become a reminder")
+        let createdStatus = try standaloneMutationStatus(standalone, current: nil, identical: false)
+        check(createdStatus == "created",
+              "create a fresh standalone identity")
+        let existing: JSON = ["fingerprint": "actual"]
+        let replayStatus = try standaloneMutationStatus(standalone, current: existing, identical: true)
+        check(replayStatus == "unchanged",
+              "identical creation replay does not create or update")
+        var conflictRejected = false
+        do { _ = try standaloneMutationStatus(standalone, current: existing, identical: false) }
+        catch { conflictRejected = true }
+        check(conflictRejected, "changed creation replay is not an implicit update")
+        var bound = standalone
+        bound["id"] = "deleted-native-id"
+        var vanishedRejected = false
+        do { _ = try standaloneMutationStatus(bound, current: nil, identical: false) }
+        catch { vanishedRejected = true }
+        check(vanishedRejected, "a vanished bound event cannot be recreated")
+        let missingDeleteStatus = try standaloneMutationStatus(deletion, current: nil, identical: false)
+        check(missingDeleteStatus == "unchanged",
+              "deleting an already missing standalone event is a no-op")
         print("Native validation passed")
     }
 }

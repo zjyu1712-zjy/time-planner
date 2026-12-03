@@ -86,7 +86,7 @@ func fingerprint(_ fields: JSON) -> String {
     SHA256.hash(data: try! encoded(fields)).map { String(format: "%02x", $0) }.joined()
 }
 
-enum MetadataKind { case task, block }
+enum MetadataKind: Equatable { case task, block, event }
 
 private let metadataStart = "\n[time-planner]\n"
 private let metadataEnd = "\n[/time-planner]"
@@ -95,25 +95,38 @@ func withMetadata(_ text: String, _ metadata: JSON) -> String {
     text + metadataStart + String(decoding: try! encoded(metadata), as: UTF8.self) + metadataEnd
 }
 
+private func metadataKind(_ fields: JSON) -> MetadataKind? {
+    if fields["kind"] as? String == "standalone_event" {
+        guard validString(fields["event_id"]), fields["task_id"] == nil, fields["block_id"] == nil,
+              let start = (fields["saved_start"] as? String).flatMap(parseInstant),
+              let end = (fields["saved_end"] as? String).flatMap(parseInstant), start < end else { return nil }
+        return .event
+    }
+    guard validString(fields["task_id"]), fields["event_id"] == nil, fields["kind"] == nil else { return nil }
+    if fields["block_id"] != nil {
+        guard validString(fields["block_id"]), boolean(fields["locked"]),
+              let start = (fields["saved_start"] as? String).flatMap(parseInstant),
+              let end = (fields["saved_end"] as? String).flatMap(parseInstant), start < end else { return nil }
+        return .block
+    }
+    guard fields["saved_start"] == nil, fields["saved_end"] == nil,
+          fields["splittable"].map(boolean) ?? true,
+          ["estimate_minutes", "remaining_minutes"].allSatisfy({
+              fields[$0] == nil || fields[$0] is NSNull || integer(fields[$0], in: 0...Int.max)
+          }) else { return nil }
+    return .task
+}
+
 func splitNotes(_ notes: String, kind: MetadataKind) -> (text: String, metadata: JSON?) {
     var limit = notes.endIndex
     while let start = notes.range(of: metadataStart, options: .backwards, range: notes.startIndex..<limit) {
         limit = start.lowerBound
         guard let end = notes.range(of: metadataEnd, range: start.upperBound..<notes.endIndex),
               let object = try? JSONSerialization.jsonObject(with: Data(notes[start.upperBound..<end.lowerBound].utf8)),
-              let fields = object as? JSON, validString(fields["task_id"]) else { continue }
-        switch kind {
-        case .task:
-            guard fields["block_id"] == nil, fields["saved_start"] == nil, fields["saved_end"] == nil,
-                  fields["splittable"].map(boolean) ?? true,
-                  ["estimate_minutes", "remaining_minutes"].allSatisfy({
-                      fields[$0] == nil || fields[$0] is NSNull || integer(fields[$0], in: 0...Int.max)
-                  }) else { continue }
-        case .block:
-            guard validString(fields["block_id"]), boolean(fields["locked"]),
-                  let start = (fields["saved_start"] as? String).flatMap(parseInstant),
-                  let end = (fields["saved_end"] as? String).flatMap(parseInstant), start < end else { continue }
-        }
+              let fields = object as? JSON, let actualKind = metadataKind(fields) else { continue }
+        // The last valid envelope owns the item. Do not reinterpret literal older examples
+        // in user notes as task/block ownership when the item is a standalone event.
+        guard actualKind == kind else { return (notes, nil) }
         return (String(notes[..<start.lowerBound]) + notes[end.upperBound...], fields)
     }
     return (notes, nil)
@@ -143,8 +156,22 @@ func validateRequest(_ request: JSON) throws {
 
     let action = request["action"] as? String
     switch action {
-    case "doctor", "authorize", "setup":
+    case "doctor", "authorize", "setup", "authorize-calendar", "setup-calendar":
         try only(request, ["action"])
+    case "calendar-snapshot", "calendar-apply":
+        if let ids = request["calendar_ids"], !(ids is NSNull) {
+            guard let ids = ids as? [String], ids.allSatisfy({ validString($0) }) else { throw fail("calendar_ids") }
+        }
+        if action == "calendar-snapshot" {
+            try only(request, ["action", "start", "end", "calendar_ids"])
+            guard validRange(request) != nil else { throw fail("calendar snapshot time range") }
+        } else {
+            try only(request, ["action", "operation", "expected_plan_calendar_id", "calendar_ids"])
+            guard validString(request["expected_plan_calendar_id"]), let operation = request["operation"] as? JSON else {
+                throw fail("calendar identity or operation")
+            }
+            try validateStandaloneOperation(operation)
+        }
     case "snapshot", "apply":
         if let ids = request["calendar_ids"], !(ids is NSNull) {
             guard let ids = ids as? [String], ids.allSatisfy({ validString($0) }) else { throw fail("calendar_ids") }
@@ -263,4 +290,76 @@ func blockWriteOrder(_ ids: [String], prerequisites: [String: Set<String>]) -> [
         written.insert(id)
     }
     return order
+}
+
+
+let standaloneMutableFields = ["title", "start", "end", "notes", "location", "timezone", "alarm_minutes"]
+
+func validateStandaloneOperation(_ operation: JSON) throws {
+    func invalid(_ field: String) -> BridgeError { BridgeError("invalid_request", "Invalid standalone event \(field).") }
+    let op = operation["op"] as? String
+    guard ["create_event", "update_event", "delete_event"].contains(op), validString(operation["event_id"]) else {
+        throw invalid("operation or event_id")
+    }
+    let common = ["op", "event_id", "id"] + (op == "create_event" ? [] : ["expected_fingerprint"])
+    let allowed = common + (op == "delete_event" ? [] : standaloneMutableFields)
+    guard Set(operation.keys).isSubset(of: Set(allowed)) else { throw invalid("unknown fields") }
+    if let id = operation["id"], !validString(id) { throw invalid("id") }
+    if op != "create_event" {
+        guard validString(operation["id"]), validString(operation["expected_fingerprint"]) else {
+            throw invalid("id or expected_fingerprint")
+        }
+    }
+    if op == "delete_event" { return }
+    if op == "create_event" {
+        guard validString(operation["title"]), validRange(operation) != nil else { throw invalid("title or time range") }
+    } else if Set(operation.keys).intersection(standaloneMutableFields).isEmpty {
+        throw invalid("empty update")
+    }
+    if let title = operation["title"], !validString(title) { throw invalid("title") }
+    if operation["start"] != nil || operation["end"] != nil {
+        guard validRange(operation) != nil else { throw invalid("paired time range") }
+    }
+    for key in ["notes", "location"] {
+        if let value = operation[key], !(value is String) && !(op == "update_event" && value is NSNull) {
+            throw invalid(key)
+        }
+    }
+    if let zone = operation["timezone"] {
+        guard let zone = zone as? String, TimeZone(identifier: zone) != nil else { throw invalid("timezone") }
+    }
+    if let alarm = operation["alarm_minutes"], !(alarm is NSNull) && !integer(alarm, in: 0...10080) {
+        throw invalid("alarm_minutes")
+    }
+}
+
+func standaloneMutationStatus(_ operation: JSON, current: JSON?, identical: Bool) throws -> String {
+    switch operation["op"] as? String {
+    case "create_event":
+        if current != nil {
+            guard identical else { throw BridgeError("identity_conflict", "This event identity already exists with different contents.") }
+            return "unchanged"
+        }
+        guard operation["id"] == nil else {
+            throw BridgeError("event_not_found", "The bound native event no longer exists; it will not be recreated.")
+        }
+        return "created"
+    case "update_event":
+        guard let current else { throw BridgeError("event_not_found", "The event no longer exists.") }
+        if identical { return "unchanged" }
+        guard let expected = operation["expected_fingerprint"] as? String,
+              expected == current["fingerprint"] as? String else {
+            throw BridgeError("fingerprint_conflict", "The event changed; refresh its calendar snapshot.")
+        }
+        return "updated"
+    case "delete_event":
+        guard let current else { return "unchanged" }
+        guard let expected = operation["expected_fingerprint"] as? String,
+              expected == current["fingerprint"] as? String else {
+            throw BridgeError("fingerprint_conflict", "The event changed; refresh its calendar snapshot.")
+        }
+        return "deleted"
+    default:
+        throw BridgeError("invalid_request", "Unknown standalone operation.")
+    }
 }

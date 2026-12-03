@@ -104,7 +104,7 @@ scripts/planner overview --input /PRIVATE/PATH/sources.json --period week
 
 `provider` 为 `ticktick` / `apple_calendar` / `apple_reminders`，`operation` 为 `create` / `update` / `delete` / `complete`，`status` 为 `saved` / `unknown` / `failed`。saved 必须带实际 `external_id`；`draft_id` / `item_id` 成对填写或都省略。这里只存回执，不执行指令，也不验证应用当前状态。返回 `record` 中的真实本机回执 ID 供后续关联，不能把它当成应用 ID。超时或含糊返回记为 unknown，回读确认后再决定下一步，不能将未知创建直接重试。
 
-用户明确要求撤回应用操作时，先确定实际记录和动作，回读当前状态，检查是否有手机或其他用户的新修改。只有原先操作的对应范围可撤回；修改的原字段需有可信的写前快照，单凭 ID 回执不能恢复旧值。对象不清、撤回会影响其他记录或能力不足时说明并询问；本机 `undo` 不能替代外部撤回。默认不会删除临时提醒的完成历史。
+用户明确要求撤回应用操作时，先确定实际记录和动作，回读当前状态，检查是否有手机或其他用户的新修改。只有原先操作的对应范围可撤回；修改的原字段需有可信的写前快照，单凭 ID 回执不能恢复旧值。对象不清、撤回会影响其他记录或能力不足时说明并询问；本机 `undo` 不能替代外部撤回。默认不会删除临时提醒的完成历史。独立苹果日历事件的创建、修改与明确删除使用 [calendar.md](calendar.md) 的专用接口，不先建提醒事项；其逻辑 event_id 与原生 id 要分别保留。本机撤回不会调用该接口。
 
 ## 今日／本周总览
 
@@ -125,7 +125,7 @@ scripts/planner overview --input /PRIVATE/PATH/sources.json --period week
 
 - 滴答任务保留实际 projectId 与 id；状态 0→open、2→completed、-1→cancelled，NOTE 不作为任务。源日期含义不明时用 `planned_date`，只有确认的截止才用 `due` / `due_date`。仅有开始日期不等于截止；全天日期按源时区解释。
 - 苹果提醒事项由专属清单 snapshot 的 id 映射，kind 为 reminder，completed 映射状态，due / due_date 保留原语义。该快照未覆盖其他提醒事项清单，不得扩大读取范围。
-- 苹果日历使用 snapshot 事件的实际 id，kind 为 event。定时事件使用成对的 start / end 且开始早于结束；全天事件使用成对的 start_date / end_date，end_date 为不包含的末日。保留跨午夜事件；不因时间已过推断取消或完成。busy:false 的事件不作为硬占用，构造固定占用列表时不要混入。
+- 苹果日历使用 `calendar snapshot` 或完整 snapshot 事件的实际 id，kind 为 event。定时事件使用成对的 start / end 且开始早于结束；全天事件使用成对的 start_date / end_date，end_date 为不包含的末日。保留跨午夜事件；不因时间已过推断取消或完成。busy:false 的事件不作为硬占用，构造固定占用列表时不要混入。
 
 真实记录按 provider / project_id / id 区分；同标题不是重复证据。已采纳计划可以引用源任务，展示为“源任务的已采纳安排”，不能再次计为一条新待办。
 

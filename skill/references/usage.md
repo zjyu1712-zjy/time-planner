@@ -34,7 +34,21 @@ scripts/planner advise --input /PRIVATE/PATH/advice-input.json --calendar-snapsh
 
 结果标记为 `advice_only`，不包含可执行写入指令，不能交给 `apply`。健康摘要缺失、陈旧或不完整会明确标记，任务建议仍可继续；本流程不修改滴答、健康、苹果提醒事项或日历。
 
-## 苹果原生连接
+## 独立苹果日历
+
+明确要求把会议或其他单次安排加入日历时，使用 [独立日历说明](calendar.md)。不需要先建提醒事项，不依赖提醒事项权限或清单。
+
+```sh
+scripts/planner calendar authorize
+scripts/planner calendar setup
+scripts/planner calendar snapshot --start 2030-06-03T00:00:00+08:00 --end 2030-06-04T00:00:00+08:00
+scripts/planner calendar write --input /PRIVATE/PATH/calendar-command.json --preview
+scripts/planner calendar write --input /PRIVATE/PATH/calendar-command.json
+```
+
+已有授权与专属日历时跳过 authorize/setup；只读建议不自动初始化。write 输入含明确 instruction、实际目标 calendar ID 与 create_event / update_event / delete_event 单个动作。默认无提醒，缺少结束时间先询问。preview 只验证格式，不调用应用，也不替代写入时的冲突与指纹检查。
+
+## 苹果提醒事项与关联时间块连接
 
 ```
 scripts/planner doctor
@@ -58,7 +72,7 @@ scripts/planner reconcile
 
 只有明确的苹果应用指令才执行写命令，采纳本机草稿不触发这些操作。`add` 直接创建专属清单中的提醒事项；`plan` 只生成计划文件；`apply` 才写入时间块。`plan` 可重复给出 `--window START END`，可用 `--snapshot PATH` 和 `--now RFC3339` 对离线快照推演。只使用工具实际返回的计划路径和标识，不臆造。
 
-现有桥接的日历块必须关联专属提醒事项中的任务，不支持独立会议或把滴答任务直接写入日历；不能为绕过此限制暗中新建提醒事项。短期一次提醒可明确使用 `--estimate 0 --remaining 0`，避免当成待排程的长期工作；到时不自动完成或删除。`complete` 还会清理该任务未来可编辑的关联时间块，不能把这种连带清理藏在仅完成提醒事项的操作中。
+这里的 `plan` / `apply` 日历块必须关联专属提醒事项任务；独立会议或明确要求为滴答任务另外创建的执行日历事件使用 `calendar write`，不需要中间提醒事项。独立事件不是任务完成或 reconcile 的清理对象。短期一次提醒可明确使用 `--estimate 0 --remaining 0`，避免当成待排程的长期工作；到时不自动完成或删除。`complete` 还会清理该任务未来可编辑的关联时间块，不能把这种连带清理藏在仅完成提醒事项的操作中。
 
 若上次写入超时，下次写入会先核对原请求及迟到响应，再恢复已保存条目的原生 ID。返回 `previous_write_unknown` 表示上次结果仍不确定：保留返回的回执/响应路径，先查看回执及最新快照，不删除回执、不重复创建条目来绕过保护。只读查询仍可使用。
 

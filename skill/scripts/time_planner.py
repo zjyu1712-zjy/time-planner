@@ -26,11 +26,13 @@ STATE_DIR = Path.home() / "Library/Application Support/TimePlanner"
 BRIDGE_APP = Path.home() / "Applications/TimePlannerBridge.app"
 DEFAULT_CONFIG = {"timezone": None, "windows": [], "calendar_ids": None}
 PLAN_VERSION = 1
-ACTION_TIMEOUTS = {"authorize": 180, "snapshot": 90, "apply": 90}
-WRITE_ACTIONS = {"apply", "setup"}
+ACTION_TIMEOUTS = {"authorize": 180, "snapshot": 90, "apply": 90,
+                   "authorize-calendar": 180, "calendar-snapshot": 90, "calendar-apply": 90}
+WRITE_ACTIONS = {"apply", "setup", "calendar-apply", "setup-calendar"}
 UNKNOWN_WRITE_ERRORS = {"bridge_timeout", "bridge_no_response", "bridge_invalid_response"}
 APPLY_FIELDS = {"operations", "calendar_ids", "task_fingerprints",
                 "expected_task_list_id", "expected_plan_calendar_id"}
+CALENDAR_APPLY_FIELDS = {"operation", "calendar_ids", "expected_plan_calendar_id"}
 
 
 def json_object(path):
@@ -44,16 +46,30 @@ def json_object(path):
     return value
 
 
-def bridge_response(path, action):
+def bridge_response(path, action, operation=None):
     result = json_object(path)
     if type(result.get("ok")) is not bool:
         raise PlannerError("Missing boolean ok field.")
     if not result["ok"] and not all(isinstance(result.get(key), str) for key in ("error", "message")):
         raise PlannerError("Missing bridge error code or message.")
-    if action == "apply" and (result["ok"] or "results" in result):
+    if action in ("apply", "calendar-apply") and (result["ok"] or "results" in result):
         items = result.get("results")
         if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
             raise PlannerError("Invalid apply results.")
+        if action == "calendar-apply":
+            if len(items) > 1 or (result["ok"] and len(items) != 1):
+                raise PlannerError("A calendar write must identify its single result.")
+            for item in items:
+                kind = item.get("op")
+                statuses = {"create_event": ("created", "unchanged"),
+                            "update_event": ("updated", "unchanged"),
+                            "delete_event": ("deleted", "unchanged")}
+                if not isinstance(kind, str) or kind not in statuses or item.get("status") not in statuses[kind]:
+                    raise PlannerError("Invalid standalone event result.")
+                nonempty(item.get("id"), "Saved native event ID")
+                nonempty(item.get("event_id"), "Saved logical event ID")
+                if operation is not None and (kind != operation.get("op") or item["event_id"] != operation.get("event_id")):
+                    raise PlannerError("Calendar result does not identify the requested operation.")
     return result
 
 
@@ -125,10 +141,11 @@ class Runtime:
         action = receipt.get("bridge_action", "apply")
         if action not in WRITE_ACTIONS:
             raise PlannerError("The receipt does not describe a bridge write.")
-        fields = {key: receipt[key] for key in APPLY_FIELDS if key in receipt} if action == "apply" else {}
+        names = APPLY_FIELDS if action == "apply" else CALENDAR_APPLY_FIELDS if action == "calendar-apply" else set()
+        fields = {key: receipt[key] for key in names if key in receipt}
         if json_object(request) != dict(action=action, **fields):
             raise PlannerError("The retained bridge request differs from the earlier write receipt.")
-        outcome = bridge_response(response, action)
+        outcome = bridge_response(response, action, fields.get("operation"))
         # Older bridges relied on the 0700 transaction directory for response privacy.
         response.chmod(0o600)
         return outcome
@@ -197,7 +214,7 @@ class Runtime:
                 raise PlannerError(f"TimePlannerBridge exited without a response.{detail}",
                                    "bridge_no_response", **context)
             try:
-                result = bridge_response(response, action)
+                result = bridge_response(response, action, fields.get("operation"))
             except PlannerError as exc:
                 keep_transaction = True
                 raise PlannerError(
@@ -242,6 +259,28 @@ class Runtime:
             if operation.get("block_id") in native_ids else operation
             for operation in operations
         ]
+
+    def bind_calendar_replay(self, operation, calendar_id):
+        if operation["op"] != "create_event":
+            return operation
+        native_ids = set()
+        for path in self.receipt_files():
+            receipt = json_object(path)
+            previous = receipt.get("operation", {})
+            if (receipt.get("bridge_action") != "calendar-apply"
+                    or previous.get("op") != "create_event"
+                    or previous.get("event_id") != operation["event_id"]):
+                continue
+            for result in receipt.get("response", {}).get("results", []):
+                if (result.get("op") == "create_event" and result.get("event_id") == operation["event_id"]
+                        and result.get("status") in ("created", "unchanged")):
+                    if receipt.get("expected_plan_calendar_id") != calendar_id:
+                        raise PlannerError("This event identity was previously saved in a different calendar.",
+                                           "calendar_identity_conflict")
+                    native_ids.add(nonempty(result.get("id"), "Previously committed standalone native ID"))
+        if len(native_ids) > 1 or (native_ids and operation.get("id") is not None and operation["id"] not in native_ids):
+            raise PlannerError("Conflicting native IDs for the standalone event identity.", "calendar_identity_conflict")
+        return dict(operation, id=next(iter(native_ids))) if native_ids else operation
 
     def write(self, action, operations, calendar_ids, *, guards=None, **context):
         if not operations:
@@ -631,6 +670,35 @@ def action(runtime, args):
     raise AssertionError(f"Unknown command {command!r}")
 
 
+def calendar_command(runtime, args, command=None):
+    from planner_calendar import checked_calendar_snapshot
+    operation = args.calendar_command
+    if operation == "authorize":
+        with runtime.locked():
+            return runtime.call("authorize-calendar")
+    if operation == "setup":
+        with runtime.locked(mutation=True):
+            return runtime.write_with_receipt("calendar-setup", "setup-calendar", {})
+    if operation == "snapshot":
+        start, end = interval((args.start, args.end))
+        selection = runtime.config()["calendar_ids"]
+        result = require_success(runtime.call("calendar-snapshot", start=stamp(start), end=stamp(end),
+                                              calendar_ids=selection))
+        checked_calendar_snapshot(result)
+        output = dict(result, snapshot_start=stamp(start), snapshot_end=stamp(end), calendar_ids=selection)
+        with runtime.locked():
+            save_json(runtime.state / "calendar-snapshot.json", output)
+        return output
+    if operation == "write":
+        with runtime.locked(mutation=True):
+            event = runtime.bind_calendar_replay(command["operation"], command["expected_plan_calendar_id"])
+            fields = dict(operation=event, expected_plan_calendar_id=command["expected_plan_calendar_id"],
+                          calendar_ids=command["calendar_ids"])
+            return runtime.write_with_receipt("calendar-write", "calendar-apply", fields,
+                                              instruction=command["instruction"])
+    raise AssertionError(f"Unknown calendar command {operation!r}")
+
+
 def parser():
     root = argparse.ArgumentParser(
         description="Keep private planning drafts, summarize connected sources, and explicitly manage Apple tasks.",
@@ -638,6 +706,16 @@ def parser():
     root.add_argument("--state-dir", type=Path, default=STATE_DIR, help=f"Private state directory (default: {STATE_DIR})")
     root.add_argument("--bridge-app", type=Path, default=BRIDGE_APP, help=f"Bridge app (default: {BRIDGE_APP})")
     commands = root.add_subparsers(dest="command", required=True)
+    calendar = commands.add_parser("calendar", help="explicit standalone calendar operations, independent of reminders")
+    calendar_commands = calendar.add_subparsers(dest="calendar_command", required=True)
+    calendar_commands.add_parser("authorize", help="request Calendar permission only")
+    calendar_commands.add_parser("setup", help="find or create only the dedicated iCloud calendar")
+    calendar_snapshot = calendar_commands.add_parser("snapshot", help="read events without reading reminders")
+    calendar_snapshot.add_argument("--start", required=True, help="RFC3339 start with UTC offset")
+    calendar_snapshot.add_argument("--end", required=True, help="RFC3339 end with UTC offset")
+    calendar_write = calendar_commands.add_parser("write", help="execute one explicitly instructed standalone event operation")
+    calendar_write.add_argument("--input", type=Path, required=True, help="Private calendar-command JSON with explicit user instruction")
+    calendar_write.add_argument("--preview", action="store_true", help="validate proposed fields without app access or local state")
     workspace = commands.add_parser("workspace", help="read or update private planning context and drafts; never write to apps")
     workspace.add_argument("--input", type=Path, required=True, help="Private workspace command JSON")
     workspace.add_argument("--now", metavar="RFC3339", help="As-of time for reproducible local operations")
@@ -697,7 +775,16 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        if args.command == "workspace":
+        if args.command == "calendar":
+            from planner_calendar import calendar_preview, checked_calendar_command
+            value = checked_calendar_command(json_object(args.input)) if args.calendar_command == "write" else None
+            if args.calendar_command == "snapshot":
+                interval((args.start, args.end))
+            if args.calendar_command == "write" and args.preview:
+                response = calendar_preview(value)
+            else:
+                response = calendar_command(Runtime(args.state_dir, args.bridge_app), args, value)
+        elif args.command == "workspace":
             from planner_workspace import workspace_command
             response = workspace_command(args.state_dir, json_object(args.input),
                                          now=timestamp(args.now) if args.now else None)
@@ -720,7 +807,9 @@ def main(argv=None):
                         "time-planner.advice.v1", "time-planner.advice-input.v1",
                         "time-planner.workspace-command.v1", "time-planner.workspace.v1",
                         "time-planner.overview-input.v1", "time-planner.overview.v1", "time-planner.draft.v1",
+                        "time-planner.calendar-command.v1", "time-planner.calendar-preview.v1",
                     )
+                        or value.get("scope") == "calendar_only"
                         or value.get("mode") == "advice_only" or value.get("read_only") is True):
                     raise PlannerError("Advice, private drafts and overviews cannot be applied as app write plans.",
                                        "advice_read_only")

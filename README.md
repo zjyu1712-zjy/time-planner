@@ -2,7 +2,7 @@
 
 一个在 Mac 上运行的时间规划 skill。以滴答清单保留长期任务，将背景、偏好和规划草稿保存在本机；汇总苹果日程与授权健康摘要，提供今日／本周建议。采纳建议只更新本机计划，加入滴答、日历或提醒事项须有明确指令。
 
-AI 宿主负责通过已连接工具读取来源，并在明确指令下操作滴答；Python CLI 负责私有规划状态、汇总与排程。只读建议不会修改应用，健康始终只读。单独的 Swift EventKit 连接器负责托管的苹果提醒事项和关联日历块，经 iCloud 同步后由 iPhone 原生应用提醒。
+AI 宿主负责通过已连接工具读取来源，并在明确指令下操作滴答；Python CLI 负责私有规划状态、汇总与排程。只读建议不会修改应用，健康始终只读。单独的 Swift EventKit 连接器负责独立日历事件、托管提醒事项和任务关联日历块。独立日历路径不依赖提醒事项；设置了提醒的条目经 iCloud 同步后由 iPhone 原生应用通知。
 
 无需为本工具另建服务器或配置模型 API 密钥。宿主必须提供所需连接器；下载仓库不会自动获得滴答或健康账户权限，独立 CLI 只消费授权导出的 JSON。
 
@@ -17,8 +17,9 @@ AI 宿主负责通过已连接工具读取来源，并在明确指令下操作�
 - 收集任务的真实截止时间、估时、剩余工作量、优先级和可拆分性。
 - 按明确给定的可用时间安排任务；有日历快照时检查冲突，没有时说明尚未核对。未给可用时间时先提供排序，不编造时间表。
 - 默认采用 45–60 分钟专注块、10 分钟间隔和 25% 机动时间。
-- 在独立的苹果原生流程中，将任务写入「时间规划·任务」，将时间块写入「时间规划·安排」。其他日历只用于判断忙闲。
-- 时间块默认提前 5 分钟提醒；任务在真实截止时间提醒，不给仅日期的截止时间编造时刻。
+- 明确要求时，直接在「时间规划·安排」创建、修改或删除独立日历事件，不先建提醒事项，只需日历权限。
+- 原有任务流程将提醒任务写入「时间规划·任务」，将关联时间块写入「时间规划·安排」。其他日历只用于判断忙闲。
+- 独立事件默认无提醒，可按要求设置；任务关联时间块默认提前 5 分钟提醒，任务在真实截止时间提醒，不给仅日期的截止时间编造时刻。
 - 回读手机已同步的修改，保留手动移动或锁定的安排；支持完成任务与清理未来安排。
 - 写入前检查指纹和归属，保存执行回执；超时结果未知时停止新的写入，避免重复创建。
 
@@ -27,10 +28,10 @@ AI 宿主负责通过已连接工具读取来源，并在明确指令下操作�
 - macOS 14 或更新版本。
 - Python 3.11 或更新版本。
 - 可用的 Xcode Command Line Tools（`xcrun swiftc` 和 `codesign`）。
-- Mac 与 iPhone 使用同一 Apple 账户，两端均开启 iCloud 日历和提醒事项。
-- iPhone 允许日历和提醒事项发送通知。
+- 使用苹果同步时，Mac 与 iPhone 使用同一 Apple 账户，并开启对应的 iCloud 日历或提醒事项；仅使用独立日历无需开启提醒事项。
+- 需要手机通知时，iPhone 允许相应应用发送通知。
 
-以上 Mac 及 Xcode 要求用于构建苹果连接器。`advise`、`workspace` 和 `overview` 入口不启动该连接器，也不需要日历或提醒事项权限；滴答和健康读取依赖当前宿主中的对应连接。苹果原生流程使用 EventKit 完整访问权限，但实现只修改专属清单和带有本工具元数据的专属日历条目。首次连接由用户在系统弹窗中授权。
+以上 Mac 及 Xcode 要求用于构建苹果连接器。`advise`、`workspace` 和 `overview` 入口不启动该连接器，也不需要日历或提醒事项权限；滴答和健康读取依赖当前宿主中的对应连接。独立日历路径只使用日历完整访问权限；原有任务关联流程使用日历和提醒事项完整访问权限。实现只修改专属清单和带有本工具元数据的专属日历条目。首次连接由用户在系统弹窗中授权。
 
 ## 安装
 
@@ -49,7 +50,16 @@ python3 scripts/install.py
 
 构建脚本在本机编译并进行 ad-hoc 签名；仓库不提供预编译或 Apple 公证的应用。安装器只替换可识别的本工具安装，先备份旧版本，保留运行数据。
 
-首次连接苹果应用（仅使用滴答与健康建议时可跳过）：
+明确需要独立日历功能时，仅连接日历：
+
+```sh
+~/.codex/skills/time-planner/scripts/planner calendar authorize
+~/.codex/skills/time-planner/scripts/planner calendar setup
+```
+
+`calendar authorize` 只请求日历权限，`calendar setup` 只创建或复用专属 iCloud 日历；不会建立提醒事项清单。已有连接时无需重复执行。只使用滴答、健康或本机规划时可跳过。
+
+需要原有提醒任务与关联时间块流程时，再使用：
 
 ```sh
 ~/.codex/skills/time-planner/scripts/planner doctor
@@ -57,7 +67,7 @@ python3 scripts/install.py
 ~/.codex/skills/time-planner/scripts/planner setup
 ```
 
-在权限弹窗中允许访问日历和提醒事项。`setup` 会创建或复用专属 iCloud 清单和日历；找不到 iCloud 时会报错，不会悄悄改用本机日历。
+该 `authorize` 请求日历和提醒事项权限，`setup` 创建或复用专属 iCloud 清单和日历。两条路径找不到 iCloud 时都会报错，不会悄悄改用本机日历。
 
 ## 使用
 
@@ -109,7 +119,25 @@ skill/scripts/planner advise --input skill/references/advice-example.json --now 
 
 “采纳”与“保存到应用”分别处理。用户可说“把第 2 项加入滴答清单”；宿主按 [滴答写入说明](skill/references/integrations.md) 调用当前连接器，回读真实结果并保存私有回执。建议的时间段不会自动成为任务截止，健康数据不会被写回。未指定去向的“记下来”先澄清，不默认创建应用记录。
 
-### 苹果原生操作
+### 独立苹果日历事件
+
+例如明确说：
+
+> 把明天 14:00 到 15:00 的组会加入苹果日历，不设提醒，也不建提醒事项。
+
+宿主按 [独立日历说明](skill/references/calendar.md) 读取当前日历、准备带明确用户指令的私有命令，再执行单个事件操作：
+
+```sh
+~/.codex/skills/time-planner/scripts/planner calendar snapshot --start 2030-06-03T00:00:00+08:00 --end 2030-06-04T00:00:00+08:00
+~/.codex/skills/time-planner/scripts/planner calendar write --input /PRIVATE/PATH/calendar-command.json --preview
+~/.codex/skills/time-planner/scripts/planner calendar write --input /PRIVATE/PATH/calendar-command.json
+```
+
+示例日期需替换为实际日期。preview 只校验输入且不调用应用；实际写入检查当前容器、归属、指纹与冲突。默认无通知；缺少结束时间时会先询问。支持专属日历中的未来定时单次事件，暂不支持全天、循环、邀请或其他日历写入。
+
+更新或删除使用最新快照中的逻辑 event_id、原生 id 和 fingerprint；不会影响提醒事项或滴答任务，也不会被任务完成清理。采纳草稿仍只更新本机计划；这条输入不能交给旧的 `apply`。
+
+### 提醒事项与任务关联时间块
 
 只有用户明确要求苹果应用操作时才使用这条流程，例如：
 
@@ -123,7 +151,7 @@ skill/scripts/planner advise --input skill/references/advice-example.json --now 
 ~/.codex/skills/time-planner/scripts/planner apply /ABSOLUTE/PATH/TO/GENERATED-PLAN.json
 ```
 
-`add` 直接创建苹果提醒事项；`plan` 只生成苹果任务的计划文件；`apply` 使用返回的真实计划路径写入安排。滴答只读建议不能用于该写入流程，也不会自动复制为苹果任务。当前原生桥的日历块必须关联托管提醒事项任务，独立会议及滴答任务直接写入日历尚未实现。没有配置或提供可用时间时，不会假定朝九晚五。其他本机 agent 也可调用相同的 JSON CLI；本仓库的默认安装目标是 Codex。
+`add` 直接创建苹果提醒事项；`plan` 只生成苹果任务的计划文件；`apply` 使用返回的真实计划路径写入安排。滴答只读建议不能用于该写入流程，也不会自动复制为苹果任务。这条旧流程的时间块必须关联托管提醒事项任务；独立会议或用户明确指定的滴答任务执行时段使用上方 `calendar write`，不需要中间提醒事项，也不会自动联动两边的任务状态。没有配置或提供可用时间时，不会假定朝九晚五。其他本机 agent 也可调用相同的 JSON CLI；本仓库的默认安装目标是 Codex。
 
 完整命令、配置、任务修改和同步排查见 [使用说明](skill/references/usage.md)。
 
@@ -145,11 +173,11 @@ skill/scripts/planner advise --input skill/references/advice-example.json --now 
 
 - 滴答读写依赖当前宿主连接器；CLI 自身不登录滴答或管理账户凭证。写入须有明确指令；健康只读，没有自动跨应用任务镜像或完成状态同步。
 - 到期记录立即退出有效规划；`prune` 或下一次成功的本机变更会清理过期背景、草稿、抑制及对应撤回原文。只读查询不改盘，没有后台定时清理，也不自动删除应用记录或进行磁盘安全擦除。
-- 苹果提醒事项读取范围限于专属清单，普通日历提供忙闲；来源不可用或读取不全会在总览标明。
+- 苹果提醒事项读取范围限于专属清单；纯日历快照不读取提醒事项，也不会伪造空任务列表。普通日历提供忙闲；来源不可用或读取不全会在总览标明。
 - 连接成功与数据同步是不同阶段。睡眠附件不可读取、指标缺失或数据过期时，明确报告限制并继续普通任务规划，不推断医学结论或“精力分”。
 - 已同步到手机的原生提醒由 iPhone 执行；AI 重新规划和本机自动化仍需要 Mac 在线。
 - Skill 本身不会定时运行。需要每日复盘或定时重排时，应在所用宿主中另行配置自动化。
-- 在手机完成提醒事项不会立即取消日历中的独立提醒；需要在连接器运行时执行 `reconcile`，或手动处理相关日历块。
+- 在手机完成提醒事项不会立即取消关联时间块的日历通知；需明确执行 `reconcile` 或手动处理相关块。独立日历事件不与提醒任务绑定，也不被该清理流程删除。
 - 冲突检查只针对本机已经收到的状态，无法发现另一台设备尚未同步的修改。
 - 计划和回执可能含私人日程，请留在本机；仓库不包含实际账户信息、用户日程或测试回执。
 
@@ -169,6 +197,13 @@ xcrun swiftc -warnings-as-errors -module-cache-path .build/module-cache native/C
 .build/native-validation
 ```
 
+独立事件字段测试仅操作未保存的 EventKit 对象，不读取或写入真实日历：
+
+```sh
+xcrun swiftc -warnings-as-errors -module-cache-path .build/module-cache native/Core.swift native/Bridge.swift native/Apply.swift native/Calendar.swift tests/native_calendar.swift -o .build/native-calendar-validation
+.build/native-calendar-validation
+```
+
 再运行 `bash scripts/build_bridge.sh` 验证完整应用构建和签名。手机通知需要上述独立实测。
 
-目录说明：`skill/` 是技能与 CLI，`native/` 是 EventKit 连接器，`scripts/` 是构建与安装工具，`tests/` 是自动化测试。只读建议接口见 [advice contract](docs/advice-contract.md)，私有记录与总览约定见 [workspace contract](docs/workspace-contract.md)，原生 JSON 接口见 [bridge contract](docs/bridge-contract.md)。
+目录说明：`skill/` 是技能与 CLI，`native/` 是 EventKit 连接器，`scripts/` 是构建与安装工具，`tests/` 是自动化测试。只读建议接口见 [advice contract](docs/advice-contract.md)，私有记录与总览约定见 [workspace contract](docs/workspace-contract.md)，原生 JSON 接口见 [bridge contract](docs/bridge-contract.md)，独立事件接口见 [standalone calendar contract](docs/standalone-calendar-contract.md)。
