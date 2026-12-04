@@ -12,9 +12,15 @@
     ]
   },
   "task_options": {
-    "demo-project:demo-chapter": {"estimate_minutes": 60, "splittable": true, "deadline_confirmed": true},
-    "demo-project:demo-outline": {"estimate_minutes": 30, "splittable": false}
+    "demo-project:demo-chapter": {"estimate_minutes": 60, "estimate_kind": "expected", "estimate_source": "user", "splittable": true, "deadline_confirmed": true},
+    "demo-project:demo-outline": {"budget_minutes": 20, "splittable": false}
   },
+  "work_sequence": [
+    {"task_key": "demo-project:demo-chapter", "minutes": 30, "label": "阅读章节"},
+    {"task_key": "demo-project:demo-outline", "minutes": 20, "label": "试做提纲，校准完整用时"},
+    {"task_key": "demo-project:demo-chapter", "minutes": 30, "label": "回到章节，整理阅读笔记"}
+  ],
+  "sequence_gap_minutes": 5,
   "health": {
     "status": "ok",
     "captured_at": "2030-06-03T08:00:00+08:00",

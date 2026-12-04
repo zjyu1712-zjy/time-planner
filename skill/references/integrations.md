@@ -12,7 +12,7 @@
 - `get_project_with_undone_tasks`：读取用户指定项目的未完成任务。没有指定项目而只做接入验证时，可取小范围并明确范围；不能把它称为全部待办。
 - 日期过滤或 `filter_tasks` 可缩小范围，但日期查询可能遗漏无日期任务。需要完整待办时必须覆盖所选清单的无日期任务及收件箱。
 
-保留返回任务的真实 `projectId`，即使查询时使用了虚拟 `inbox`。身份采用 `projectId:id`，不按标题去重。保留 `id`、`projectId`、`title`、`status`、`priority`、`isAllDay`、`isFloating`、`timeZone`、`startDate`、`dueDate` 和 `repeatFlag`；不需要把完整描述、附件或清单子项复制到输入中。`isFloating:true` 需要先明确时区解释，未明确前会被适配器拒绝，不能省略或改掉标志来通过校验。
+保留返回任务的真实 `projectId`，即使查询时使用了虚拟 `inbox`。身份采用 `projectId:id`，不按标题去重。保留 `id`、`projectId`、`title`、`status`、`priority`、`isAllDay`、`isFloating`、`timeZone`、`startDate`、`dueDate` 和 `repeatFlag`。估时或拆分大任务需要时，读取相关备注和清单子项及其完成状态；最小化 CLI 输入不必复制完整描述、附件或全部子项，但不能因为适配器不要求它们就忽略实际工作内容。`isFloating:true` 需要先明确时区解释，未明确前会被适配器拒绝，不能省略或改掉标志来通过校验。
 
 状态 0 为未完成，2 为完成，-1 为放弃；NOTE 不是待办。优先级 5/3/1/0 分别为高/中/低/未设置，与苹果提醒事项的数值体系不同。全天日期按任务时区解释，不能先转 UTC 再截日期。`dueDate` 可能是计划区间结束，而非硬截止；`startDate` 单独存在时不能当截止。排序可参考源日期，排程只有在对应 `task_options` 中显式指定 `deadline_confirmed:true` 时才将 `dueDate` 作为硬截止；默认值为 false。该确认必须来自用户或任务说明明确的期限含义。含义不明时列为待确认，不自行改期。循环任务只讨论已读取的实例，不凭规则声称已经展开全部未来任务。
 
@@ -44,7 +44,11 @@
 
 顶层使用 `schema:"time-planner.advice-input.v1"` 和 IANA `timezone`。`ticktick` 包含 `status`、`captured_at`、`complete`、`scope`、`tasks`；`health` 包含 `status`、`captured_at`、`metrics` 和可选 `notes`。两种来源的 `status` 均为 `ok`、`unavailable` 或 `error`。
 
-可选 `task_options` 以 `projectId:id` 为键，填写用户提供或明确标注的 `estimate_minutes`、`remaining_minutes`、`splittable`，以及 `deadline_confirmed`。例如 `{"demo-project:demo-task":{"estimate_minutes":60,"splittable":true,"deadline_confirmed":true}}`。没有估时会明确暂按 30 分钟处理；不把完成百分比或任务日期跨度换算成工时。
+可选 `task_options` 以 `projectId:id` 为键，填写有依据的 `estimate_minutes`、`remaining_minutes`、`splittable`，以及 `deadline_confirmed`。`estimate_kind` 区分预期用时 `expected` 和上限 `upper_bound`；`estimate_source` 为 `user`、`observed`、`task_note` 或 `assistant`。例如 `{"demo-project:demo-task":{"estimate_minutes":60,"estimate_kind":"upper_bound","estimate_source":"user","splittable":true}}`。缺少用时保持未知，不再默认 30 分钟，也不把完成百分比或任务日期跨度换算成工时。
+
+投入预算使用独立 `budget_minutes`，不能充当完整任务估时。未知任务即使安排完预算仍是 `timebox_only`，完整剩余量和未排入量仍未知；有已知剩余量时，小预算不会抹掉未排入工作。更新估时要核对是否还带着过时的 `remaining_minutes`，因为显式剩余量优先于总估时。
+
+顶层 `task_order` 可给出活动任务键的优先前缀，其余沿用默认顺序；不修改源任务的优先级。要把同一大任务分段穿插，用 `work_sequence:[{"task_key":"demo-project:demo-task","minutes":30,"label":"第一部分"}, ...]`，同一源任务键可多次出现，与 `task_order` 互斥。序列的分段总时长不能超过已知剩余量或预算，未知任务的段只能表示投入。`sequence_gap_minutes` 默认 5；窗口已预留转场时可显式设为 0。详细行为见 [规划说明](planning.md)。
 
 ```sh
 scripts/planner advise --input /PRIVATE/PATH/advice-input.json
@@ -56,7 +60,7 @@ scripts/planner advise --input /PRIVATE/PATH/advice-input.json --calendar-snapsh
 
 原生日历已接通时，可以使用只读 `calendar snapshot` 得到纯日历忙闲，或使用原有含任务的 `snapshot`；快照必须覆盖窗口及前后各 10 分钟，且包含合法的采集时间 `captured_at`。超过 24 小时的快照会标为旧数据，应刷新后再依赖其忙闲结果。所有已有托管时间块也作为忙碌时间保留，不在此模式下移动或清理。没有快照时明确“日历冲突尚未核对”；不要为了只读建议执行 `authorize` / `setup`、`calendar authorize` / `setup` 或新建容器。
 
-输出为 `schema:"time-planner.advice.v1"`、`mode:"advice_only"`、`read_only:true`，含任务、建议时间块、容量、健康上下文和警告。任务保留 `source_dates`，并用 `source_due` / `source_due_date` 与 `due` / `due_date` 区分源日期和已确认的硬截止。它不含写入指令，不能交给 `apply`，也不支持滴答任务到苹果任务的自动迁移。
+输出为 `schema:"time-planner.advice.v1"`、`mode:"advice_only"`、`read_only:true`，含任务、建议时间块、容量、健康上下文和警告。`workload` 保留已知用时合计、未知任务及上限任务，不能把已知合计称为全部必需用时。序列模式还返回各工作段的排入状态；不够排入某段时停止后续，防止跳过依赖。任务保留 `source_dates`，并用 `source_due` / `source_due_date` 与 `due` / `due_date` 区分源日期和已确认的硬截止。它不含写入指令，不能交给 `apply`，也不支持滴答任务到苹果任务的自动迁移。
 
 向用户先报告建议和需要取舍的事项，再说明读取范围、估时和新鲜度限制。接口错误原样保留为来源状态；无法读取健康时，不阻止基于有效任务的建议。
 

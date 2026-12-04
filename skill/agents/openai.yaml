@@ -1,4 +1,4 @@
 interface:
   display_name: "时间规划助手"
-  short_description: "汇总滴答和苹果日程，管理规划背景、草稿与采纳状态，仅按明确指令保存到应用"
-  default_prompt: "用 $time-planner 汇总我的任务、有效背景和已采纳安排，给出今天的规划建议，先不修改应用数据。"
+  short_description: "按当前目标规划时间，区分估时和投入预算，将大任务分段交替，仅按明确指令写入应用"
+  default_prompt: "用 $time-planner 汇总我的任务和有效背景，按本次优先级把大任务分段安排，说明估时依据和未知部分，先不修改应用数据。"

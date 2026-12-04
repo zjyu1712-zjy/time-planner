@@ -62,7 +62,9 @@ class AdviceTests(unittest.TestCase):
         self.assertTrue(result["needs_availability"])
         self.assertEqual(result["suggested_blocks"], [])
         self.assertIsNone(result["capacity"])
-        self.assertEqual(result["tasks"][0]["assumed_minutes"], 30)
+        self.assertIsNone(result["tasks"][0]["assumed_minutes"])
+        self.assertIsNone(result["tasks"][0]["remaining_minutes"])
+        self.assertEqual(result["tasks"][0]["reason"], "needs_estimate")
         self.assertNotIn("operations", result)
         self.assertNotIn("plan_version", result)
         with self.assertRaises(time_planner.PlannerError):
@@ -94,11 +96,12 @@ class AdviceTests(unittest.TestCase):
 
     def test_only_confirmed_source_date_becomes_a_hard_deadline(self):
         value = data([dict(task(), dueDate="2030-06-01T00:00:00+0800")])
+        value["task_options"] = {"project:task": {"estimate_minutes": 30}}
         args = ("--window", "2030-06-03T09:00:00+08:00", "2030-06-03T12:00:00+08:00")
         unconfirmed = self.successful(value, *args)
         self.assertEqual(unconfirmed["tasks"][0]["scheduled_minutes"], 30)
         self.assertIsNone(unconfirmed["tasks"][0]["due_date"])
-        value["task_options"] = {"project:task": {"deadline_confirmed": True}}
+        value["task_options"]["project:task"]["deadline_confirmed"] = True
         confirmed = self.successful(value, *args)
         self.assertEqual(confirmed["tasks"][0]["scheduled_minutes"], 0)
         self.assertEqual(confirmed["tasks"][0]["reason"], "deadline_passed")
@@ -106,7 +109,7 @@ class AdviceTests(unittest.TestCase):
 
     def test_confirmed_all_day_cutoff_uses_task_timezone(self):
         value = data([dict(task(), timeZone="America/New_York", dueDate="2030-06-03T00:00:00-0400")])
-        value["task_options"] = {"project:task": {"deadline_confirmed": True}}
+        value["task_options"] = {"project:task": {"estimate_minutes": 30, "deadline_confirmed": True}}
         result = self.successful(value, "--window", "2030-06-04T09:00:00+08:00", "2030-06-04T12:00:00+08:00")
         self.assertEqual(result["tasks"][0]["scheduled_minutes"], 30)
         self.assertEqual(result["tasks"][0]["due_date"], "2030-06-03")
@@ -170,7 +173,7 @@ class AdviceTests(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertEqual(result["error"], "invalid_advice_input")
 
-    def test_explicit_estimates_override_provisional_effort_not_progress(self):
+    def test_explicit_remaining_effort_takes_precedence_without_using_progress(self):
         value = data([dict(task(), progress=90)])
         value["task_options"] = {"project:task": {"estimate_minutes": 80, "remaining_minutes": 45, "splittable": False}}
         result = self.successful(value)
@@ -179,6 +182,234 @@ class AdviceTests(unittest.TestCase):
         self.assertEqual(item["estimate_minutes"], 80)
         self.assertIsNone(item["assumed_minutes"])
         self.assertFalse(item["splittable"])
+
+    def test_user_order_prefix_overrides_source_dates_and_priorities(self):
+        value = data([dict(task("old"), dueDate="2030-06-01T00:00:00+0800", priority=5),
+                      dict(task("chosen"), dueDate=None), task("other")])
+        value["task_options"] = {f"project:{key}": {"estimate_minutes": 20}
+                                 for key in ("old", "chosen", "other")}
+        value["task_order"] = ["project:chosen"]
+        result = self.successful(value, "--window", "2030-06-03T09:00:00+08:00", "2030-06-03T12:00:00+08:00")
+        self.assertEqual([item["task_key"] for item in result["tasks"]],
+                         ["project:chosen", "project:old", "project:other"])
+        self.assertEqual(result["suggested_blocks"][0]["task_key"], "project:chosen")
+        self.assertIsNone(result["tasks"][1]["due_date"])
+
+    def test_user_order_cannot_remove_confirmed_deadline(self):
+        value = data([dict(task("old"), dueDate="2030-06-01T00:00:00+0800"), task("other")])
+        value["task_options"] = {"project:old": {"estimate_minutes": 20, "deadline_confirmed": True},
+                                 "project:other": {"estimate_minutes": 20}}
+        value["task_order"] = ["project:old"]
+        result = self.successful(value, "--window", "2030-06-03T09:00:00+08:00", "2030-06-03T12:00:00+08:00")
+        self.assertEqual(result["tasks"][0]["reason"], "deadline_passed")
+        self.assertEqual(result["tasks"][0]["unscheduled_minutes"], 20)
+
+    def test_task_order_must_be_unique_active_provider_identities(self):
+        tasks = [task("open"), dict(task("done"), status=2), dict(task("note"), kind="NOTE")]
+        for order in (None, "project:open", [True], [[]], ["project:open", "project:open"],
+                      ["project:missing"], ["project:done"], ["project:note"]):
+            with self.subTest(order=order):
+                value = data(tasks)
+                value["task_order"] = order
+                status, result = self.invoke(value)
+                self.assertEqual(status, 1)
+                self.assertEqual(result["error"], "invalid_advice_input")
+        value = data(tasks)
+        value["task_order"] = []
+        self.assertEqual([item["task_key"] for item in self.successful(value)["tasks"]], ["project:open"])
+
+    def test_unknown_effort_is_not_shrunk_or_filled_to_fit_availability(self):
+        value = data([dict(task(), content="Historical estimate: 90 minutes", estimate_minutes=90)])
+        for end in ("09:40", "12:00"):
+            with self.subTest(end=end):
+                result = self.successful(value, "--window", "2030-06-03T09:00:00+08:00",
+                                         f"2030-06-03T{end}:00+08:00")
+                item = result["tasks"][0]
+                self.assertIsNone(item["remaining_minutes"])
+                self.assertIsNone(item["assumed_minutes"])
+                self.assertIsNone(item["unscheduled_minutes"])
+                self.assertEqual(item["scheduled_minutes"], 0)
+                self.assertEqual(item["reason"], "needs_estimate")
+                self.assertEqual(result["suggested_blocks"], [])
+                self.assertEqual(result["workload"]["unknown_task_keys"], ["project:task"])
+
+    def test_current_user_estimate_is_preserved_over_source_note_and_raw_fields(self):
+        value = data([dict(task(), content="Historical estimate: 90 minutes", estimate_minutes=90,
+                           remaining_minutes=80)])
+        value["task_options"] = {"project:task": {"estimate_minutes": 20, "estimate_source": "user"}}
+        result = self.successful(value, "--window", "2030-06-03T09:00:00+08:00", "2030-06-03T12:00:00+08:00")
+        item = result["tasks"][0]
+        self.assertEqual(item["estimate_minutes"], 20)
+        self.assertEqual(item["remaining_minutes"], 20)
+        self.assertEqual(item["scheduled_minutes"], 20)
+        self.assertEqual(item["estimate_source"], "user")
+        self.assertEqual(item["estimate_kind"], "expected")
+
+    def test_unknown_task_budget_is_only_a_timebox(self):
+        for budget in (0, 20):
+            with self.subTest(budget=budget):
+                value = data()
+                value["task_options"] = {"project:task": {"budget_minutes": budget}}
+                result = self.successful(value, "--window", "2030-06-03T09:00:00+08:00", "2030-06-03T12:00:00+08:00")
+                item = result["tasks"][0]
+                self.assertIsNone(item["estimate_minutes"])
+                self.assertIsNone(item["remaining_minutes"])
+                self.assertIsNone(item["assumed_minutes"])
+                self.assertIsNone(item["unscheduled_minutes"])
+                self.assertTrue(item["timebox_only"])
+                self.assertEqual(item["budget_minutes"], budget)
+                self.assertEqual(item["scheduled_minutes"], budget)
+                self.assertEqual(item["reason"], "timebox_only")
+                self.assertEqual(result["workload"]["known_remaining_minutes"], 0)
+                self.assertEqual(result["workload"]["unknown_task_keys"], ["project:task"])
+
+    def test_known_task_budget_caps_allocation_without_rewriting_effort(self):
+        value = data()
+        value["task_options"] = {"project:task": {"estimate_minutes": 100, "remaining_minutes": 80,
+                                                   "budget_minutes": 20}}
+        result = self.successful(value, "--window", "2030-06-03T09:00:00+08:00", "2030-06-03T12:00:00+08:00")
+        item = result["tasks"][0]
+        self.assertEqual(item["estimate_minutes"], 100)
+        self.assertEqual(item["remaining_minutes"], 80)
+        self.assertEqual(item["scheduled_minutes"], 20)
+        self.assertEqual(item["unscheduled_minutes"], 60)
+        self.assertEqual(item["reason"], "budget_limited")
+        self.assertFalse(item["timebox_only"])
+        self.assertEqual(result["workload"]["known_remaining_minutes"], 80)
+
+    def test_budget_does_not_inflate_known_effort_or_turn_explicit_zero_into_unknown(self):
+        for remaining in (0, 20):
+            with self.subTest(remaining=remaining):
+                value = data()
+                value["task_options"] = {"project:task": {"remaining_minutes": remaining, "budget_minutes": 80}}
+                result = self.successful(value, "--window", "2030-06-03T09:00:00+08:00", "2030-06-03T12:00:00+08:00")
+                item = result["tasks"][0]
+                self.assertEqual(item["remaining_minutes"], remaining)
+                self.assertEqual(item["scheduled_minutes"], remaining)
+                self.assertEqual(item["unscheduled_minutes"], 0)
+                self.assertFalse(item["timebox_only"])
+                self.assertEqual(result["workload"]["unknown_task_keys"], [])
+
+    def test_unknown_budget_that_cannot_fit_does_not_become_known_remaining_effort(self):
+        value = data()
+        value["task_options"] = {"project:task": {"budget_minutes": 30}}
+        result = self.successful(value, "--window", "2030-06-03T09:00:00+08:00", "2030-06-03T09:20:00+08:00")
+        item = result["tasks"][0]
+        self.assertEqual(item["scheduled_minutes"], 0)
+        self.assertIsNone(item["remaining_minutes"])
+        self.assertIsNone(item["unscheduled_minutes"])
+        self.assertTrue(item["timebox_only"])
+        self.assertEqual(item["reason"], "insufficient_capacity")
+
+    def test_upper_bound_remains_distinct_from_expected_workload(self):
+        value = data([task("bound"), task("expected"), task("unknown")])
+        value["task_options"] = {"project:bound": {"estimate_minutes": 180, "estimate_kind": "upper_bound",
+                                                    "estimate_source": "task_note"},
+                                 "project:expected": {"estimate_minutes": 10}}
+        result = self.successful(value, "--window", "2030-06-03T09:00:00+08:00", "2030-06-03T10:00:00+08:00")
+        bound = next(item for item in result["tasks"] if item["task_key"] == "project:bound")
+        self.assertEqual(bound["estimate_minutes"], 180)
+        self.assertEqual(bound["estimate_kind"], "upper_bound")
+        self.assertEqual(bound["estimate_source"], "task_note")
+        self.assertEqual(bound["reason"], "upper_bound_not_fully_scheduled")
+        self.assertEqual(result["workload"]["upper_bound_task_keys"], ["project:bound"])
+        self.assertEqual(result["workload"]["unknown_task_keys"], ["project:unknown"])
+        expected = next(item for item in result["tasks"] if item["task_key"] == "project:expected")
+        self.assertEqual(expected["estimate_source"], "unspecified")
+
+    def test_estimate_metadata_and_budget_are_validated(self):
+        for change in ({"estimate_kind": "certain"}, {"estimate_kind": None}, {"estimate_kind": []},
+                       {"estimate_source": "guessed"}, {"estimate_source": None}, {"estimate_source": []},
+                       {"budget_minutes": -1}, {"budget_minutes": True}, {"budget_minutes": 1.5},
+                       {"budget_minutes": "20"}, {"budget_minutes": None}):
+            with self.subTest(change=change):
+                value = data()
+                value["task_options"] = {"project:task": dict(estimate_minutes=30, **change)}
+                status, result = self.invoke(value)
+                self.assertEqual(status, 1)
+                self.assertEqual(result["error"], "invalid_advice_input")
+
+    def test_work_sequence_interleaves_sections_of_the_same_source_task(self):
+        value = data([task("writing"), task("chapter"), task("other")])
+        value["task_options"] = {"project:writing": {"remaining_minutes": 100, "budget_minutes": 30},
+                                 "project:chapter": {"estimate_minutes": 20},
+                                 "project:other": {"estimate_minutes": 10}}
+        value["work_sequence"] = [
+            {"task_key": "project:writing", "minutes": 15, "label": "Write the opening"},
+            {"task_key": "project:chapter", "minutes": 20, "label": "Read one chapter"},
+            {"task_key": "project:writing", "minutes": 10, "label": "Review the opening"},
+        ]
+        result = self.successful(value, "--window", "2030-06-03T09:00:00+08:00", "2030-06-03T10:15:00+08:00")
+        blocks = result["suggested_blocks"]
+        self.assertEqual([item["task_key"] for item in blocks],
+                         ["project:writing", "project:chapter", "project:writing"])
+        self.assertEqual([(item["start"], item["end"]) for item in blocks], [
+            ("2030-06-03T09:00:00+08:00", "2030-06-03T09:15:00+08:00"),
+            ("2030-06-03T09:20:00+08:00", "2030-06-03T09:40:00+08:00"),
+            ("2030-06-03T09:45:00+08:00", "2030-06-03T09:55:00+08:00"),
+        ])
+        writing = next(item for item in result["tasks"] if item["task_key"] == "project:writing")
+        self.assertEqual(writing["scheduled_minutes"], 25)
+        self.assertEqual(writing["remaining_minutes"], 100)
+        self.assertEqual(writing["unscheduled_minutes"], 75)
+        other = next(item for item in result["tasks"] if item["task_key"] == "project:other")
+        self.assertEqual(other["scheduled_minutes"], 0)
+        self.assertEqual(other["unscheduled_minutes"], 10)
+        self.assertEqual(result["work_sequence"][2]["label"], "Review the opening")
+        self.assertEqual(result["workload"]["known_remaining_minutes"], 130)
+        self.assertTrue(result["read_only"])
+        self.assertNotIn("operations", result)
+
+    def test_unknown_work_sequence_is_time_invested_without_completion_estimate(self):
+        value = data()
+        value["work_sequence"] = [{"task_key": "project:task", "minutes": 15}]
+        result = self.successful(value, "--window", "2030-06-03T09:00:00+08:00", "2030-06-03T09:20:00+08:00")
+        item = result["tasks"][0]
+        self.assertEqual(item["scheduled_minutes"], 15)
+        self.assertIsNone(item["remaining_minutes"])
+        self.assertIsNone(item["unscheduled_minutes"])
+        self.assertIsNone(item["assumed_minutes"])
+        self.assertIsNone(item["budget_minutes"])
+        self.assertTrue(item["timebox_only"])
+        self.assertEqual(item["reason"], "timebox_only")
+        self.assertEqual(result["work_sequence"][0]["scheduled_minutes"], 15)
+        self.assertEqual(result["workload"]["unknown_task_keys"], ["project:task"])
+
+    def test_work_sequence_and_task_order_cannot_be_combined(self):
+        value = data()
+        value["work_sequence"] = [{"task_key": "project:task", "minutes": 15}]
+        for order in ([], ["project:task"]):
+            with self.subTest(order=order):
+                value["task_order"] = order
+                status, result = self.invoke(value)
+                self.assertEqual(status, 1)
+                self.assertEqual(result["error"], "invalid_advice_input")
+
+    def test_sequence_without_windows_remains_a_proposal(self):
+        value = data()
+        value["work_sequence"] = [{"task_key": "project:task", "minutes": 15}]
+        result = self.successful(value)
+        self.assertTrue(result["needs_availability"])
+        self.assertEqual(result["suggested_blocks"], [])
+        self.assertIsNone(result["capacity"])
+        self.assertEqual(result["work_sequence"][0]["scheduled_minutes"], 0)
+        self.assertEqual(result["work_sequence"][0]["reason"], "needs_availability")
+        self.assertTrue(result["tasks"][0]["timebox_only"])
+
+    def test_sequence_gap_requires_a_sequence_and_nonnegative_minutes(self):
+        for gap in (None, True, -1, 1.5, "5"):
+            with self.subTest(gap=gap):
+                value = data()
+                value["work_sequence"] = [{"task_key": "project:task", "minutes": 15}]
+                value["sequence_gap_minutes"] = gap
+                status, result = self.invoke(value)
+                self.assertEqual(status, 1)
+                self.assertEqual(result["error"], "invalid_advice_input")
+        value = data()
+        value["sequence_gap_minutes"] = 0
+        status, result = self.invoke(value)
+        self.assertEqual(status, 1)
+        self.assertEqual(result["error"], "invalid_advice_input")
 
     def test_health_freshness_uses_measurement_end_not_fetch_time(self):
         value = data()

@@ -28,7 +28,7 @@ scripts/planner overview --input /PRIVATE/PATH/sources.json --period week
 
 `--now RFC3339` 用于合成数据的离线验证，日常使用真实当前时间。下方日期与标题均为合成示例。每条 workspace 请求都包含 `schema:"time-planner.workspace-command.v1"`、`action`、IANA `timezone`。
 
-规划开始先维护本机记录，再读取当前有效内容。`prune` 只清理本机过期数据，不调用应用：
+新一轮规划先维护本机记录。`prune` 只清理本机过期数据，不调用应用；返回值已包含当前有效工作区，不必紧接着再调用 show：
 
 ```json
 {"schema":"time-planner.workspace-command.v1","action":"prune","timezone":"Asia/Shanghai"}
@@ -56,7 +56,7 @@ scripts/planner overview --input /PRIVATE/PATH/sources.json --period week
 
 ## 草稿、编号与采纳
 
-先 prune 清理到期记录并读取有效背景、偏好和已采纳安排，再读取所选应用状态。将确定的背景占用、已采纳本机时间块与日历忙碌合并，并从用户可用窗口扣除后给 `advise`。现有 `advise` 不会自行读取工作区；偏好、当天抑制和健康参考由宿主落实。没有可用窗口时继续给排序建议，不制造具体时段。
+先用 prune 的返回值读取有效背景、偏好和已采纳安排，再读取所选应用状态。同一轮连续修订复用仍有效的记录和来源，跨天、状态变化或数据过期时刷新。将确定的背景占用、已采纳本机时间块与日历忙碌合并，并从用户可用窗口扣除后给 `advise`。现有 `advise` 不会自行读取工作区；偏好、当天抑制和健康参考由宿主落实。没有可用窗口时继续给排序建议，不制造具体时段。
 
 保存草稿时，`items` 顺序必须与准备展示的编号一致；期限按所讨论的今天、本周或用户明确的规划范围设置。每项可只有标题，也可包含时间段或日期；已有应用任务使用 `source` 关联原身份，滴答来源必须带真实 `project_id`。不要为草稿项新建应用任务。
 

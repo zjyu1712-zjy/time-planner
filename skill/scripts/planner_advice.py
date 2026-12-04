@@ -7,7 +7,7 @@ import re
 from datetime import UTC, datetime, time, timedelta
 
 from planner_core import (
-    GAP, PROVISIONAL_MINUTES, PlannerError, build_plan, interval,
+    GAP, PlannerError, build_plan, interval,
     local_timezone, merge, stamp, timestamp,
 )
 
@@ -143,13 +143,26 @@ def normalize_tasks(source, options, zone, now, warnings):
             text_value(repeat, "repeatFlag")
             warn(warnings, "recurrence_not_expanded", "Recurring tasks describe only returned occurrences; future repeats were not inferred.")
         choice = object_value(options.get(key, {}), f"task_options[{key}]")
-        if choice.keys() - {"estimate_minutes", "remaining_minutes", "splittable", "deadline_confirmed"}:
+        if choice.keys() - {"estimate_minutes", "remaining_minutes", "splittable", "deadline_confirmed",
+                            "estimate_kind", "estimate_source", "budget_minutes"}:
             invalid(f"Unknown task options for {key}.")
         estimate = choice.get("estimate_minutes")
         remaining = choice.get("remaining_minutes")
         for label, amount in (("estimate_minutes", estimate), ("remaining_minutes", remaining)):
             if amount is not None:
                 nonnegative_integer(amount, label)
+        amount = remaining if remaining is not None else estimate
+        budget = choice.get("budget_minutes")
+        if "budget_minutes" in choice:
+            nonnegative_integer(budget, "budget_minutes")
+        estimate_kind = choice.get("estimate_kind", "expected" if amount is not None else None)
+        if "estimate_kind" in choice and (not isinstance(estimate_kind, str) or
+                                          estimate_kind not in ("expected", "upper_bound")):
+            invalid(f"Unknown estimate_kind for {key}.")
+        estimate_source = choice.get("estimate_source", "unspecified")
+        if "estimate_source" in choice and (not isinstance(estimate_source, str) or
+                                            estimate_source not in ("user", "observed", "task_note", "assistant")):
+            invalid(f"Unknown estimate_source for {key}.")
         splittable = boolean(choice.get("splittable", True), "splittable")
         confirmed = boolean(choice.get("deadline_confirmed", False), "deadline_confirmed")
         if confirmed and due_time is None:
@@ -159,14 +172,16 @@ def normalize_tasks(source, options, zone, now, warnings):
         # An all-day deadline closes at the next midnight in the task's own zone.
         cutoff = (datetime.combine(source_day + timedelta(days=1), time.min, task_zone).astimezone(UTC)
                   if source_day and confirmed else due_time if confirmed else None)
-        assumed = PROVISIONAL_MINUTES if remaining is None and estimate is None else None
-        amount = remaining if remaining is not None else estimate if estimate is not None else assumed
+        timebox_only = amount is None and budget is not None
         result.append(dict(
             task_key=key, title=title, source_priority=priority,
             source_due=source_due, source_due_date=source_day.isoformat() if source_day else None,
             due=source_due if confirmed else None, due_date=source_day.isoformat() if source_day and confirmed else None,
             deadline_confirmed=confirmed, estimate_minutes=estimate, remaining_minutes=amount,
-            assumed_minutes=assumed, splittable=splittable,
+            assumed_minutes=None, splittable=splittable,
+            estimate_kind=estimate_kind, estimate_source=estimate_source, budget_minutes=budget,
+            timebox_only=timebox_only, scheduled_minutes=0, unscheduled_minutes=amount,
+            reason="timebox_only" if timebox_only else "needs_estimate" if amount is None else None,
             source_dates={field: raw.get(field) for field in ("startDate", "dueDate", "timeZone", "isAllDay", "repeatFlag")},
             _ordering_date=due_time, _cutoff=cutoff,
         ))
@@ -265,12 +280,50 @@ def generate_advice(payload, *, windows=None, now=None, calendar_snapshot=None):
     windows = merge(interval(pair) for pair in (windows or []))
     warnings = []
     tasks, task_source = normalize_tasks(payload.get("ticktick"), payload.get("task_options", {}), zone, now, warnings)
+    sequence = None
+    if "work_sequence" in payload:
+        if "task_order" in payload:
+            invalid("Use either work_sequence or task_order, not both.")
+        from planner_sequence import prepare_sequence, schedule_sequence
+        sequence = prepare_sequence(payload["work_sequence"], tasks)
+    elif "sequence_gap_minutes" in payload:
+        invalid("sequence_gap_minutes requires work_sequence.")
+    if "task_order" in payload:
+        order = payload["task_order"]
+        active_keys = {task["task_key"] for task in tasks}
+        if (not isinstance(order, list) or any(not isinstance(key, str) for key in order) or
+                len(set(order)) != len(order) or not set(order).issubset(active_keys)):
+            invalid("task_order must be a unique prefix of active task keys.")
+        ranks = {key: index for index, key in enumerate(order)}
+        tasks.sort(key=lambda task: ranks.get(task["task_key"], len(order)))
     health = normalize_health(payload.get("health"), now, warnings)
     events, calendar = calendar_events(calendar_snapshot, windows, now, warnings)
     blocks, capacity = [], None
-    if windows:
+    sequence_output = {}
+    if sequence is not None:
+        result = schedule_sequence(sequence, tasks, windows, now, zone, events,
+                                   gap_minutes=payload.get("sequence_gap_minutes", 5))
+        blocks, capacity = result["suggested_blocks"], result["capacity"]
+        sequence_output["work_sequence"] = result["work_sequence"]
+        for task in tasks:
+            key, amount = task["task_key"], task["remaining_minutes"]
+            segments = [item for item in result["work_sequence"] if item["task_key"] == key]
+            scheduled = result["scheduled_by_task"][key]
+            failure = next((item["reason"] for item in segments
+                            if item["reason"] not in (None, "timebox_only")), None)
+            reason = failure or ("not_in_sequence" if not segments else "timebox_only" if amount is None
+                                 else "sequence_limited" if scheduled < amount else None)
+            if reason == "insufficient_capacity" and task["estimate_kind"] == "upper_bound":
+                reason = "upper_bound_not_fully_scheduled"
+            task.update(scheduled_minutes=scheduled, unscheduled_minutes=None if amount is None else amount - scheduled,
+                        timebox_only=amount is None and bool(segments), reason=reason)
+    elif windows:
         internal, originals = [], {}
         for task in tasks:
+            amount, budget = task["remaining_minutes"], task["budget_minutes"]
+            if amount is None and budget is None:
+                continue
+            allocation = budget if amount is None else amount if budget is None else min(amount, budget)
             identity = f"ticktick:{task['task_key']}"
             originals[identity] = task
             # Only confirmed deadlines become scheduling cutoffs; source date
@@ -278,7 +331,7 @@ def generate_advice(payload, *, windows=None, now=None, calendar_snapshot=None):
             item = dict(task_id=identity, title=task["title"], completed=False,
                         priority=PRIORITIES[task["source_priority"]],
                         due=stamp(task["_cutoff"]) if task["_cutoff"] else None, due_date=None,
-                        estimate_minutes=task["estimate_minutes"], remaining_minutes=task["remaining_minutes"],
+                        estimate_minutes=allocation, remaining_minutes=allocation,
                         splittable=task["splittable"])
             item["fingerprint"] = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
             internal.append(item)
@@ -286,14 +339,29 @@ def generate_advice(payload, *, windows=None, now=None, calendar_snapshot=None):
                           task_order=[item["task_id"] for item in internal])
         capacity = plan["capacity"]
         for item in plan["tasks"]:
-            originals[item["task_id"]].update({key: item[key] for key in
-                                             ("scheduled_minutes", "unscheduled_minutes", "reason")})
+            task = originals[item["task_id"]]
+            scheduled = item["scheduled_minutes"]
+            amount = task["remaining_minutes"]
+            reason = item["reason"]
+            if amount is None:
+                reason = reason or "timebox_only"
+            elif reason == "insufficient_capacity" and task["estimate_kind"] == "upper_bound":
+                reason = "upper_bound_not_fully_scheduled"
+            elif reason is None and scheduled < amount:
+                reason = "budget_limited"
+            task.update(scheduled_minutes=scheduled, unscheduled_minutes=None if amount is None else amount - scheduled,
+                        reason=reason)
         blocks = [dict(task_key=originals[item["task_id"]]["task_key"], title=item["title"],
                        start=item["start"], end=item["end"])
                   for item in plan["operations"] if item["op"] == "upsert_block"]
     public_tasks = [{key: value for key, value in task.items() if not key.startswith("_")} for task in tasks]
+    workload = dict(known_remaining_minutes=sum(task["remaining_minutes"] for task in tasks
+                                                if task["remaining_minutes"] is not None),
+                    unknown_task_keys=[task["task_key"] for task in tasks if task["remaining_minutes"] is None],
+                    upper_bound_task_keys=[task["task_key"] for task in tasks if task["estimate_kind"] == "upper_bound"])
     return dict(ok=True, schema=OUTPUT_SCHEMA, mode="advice_only", read_only=True,
                 generated_at=stamp(now, zone), timezone=payload["timezone"], needs_availability=not bool(windows),
                 sources=dict(ticktick=task_source, calendar=calendar, health=dict(
                     status=health["status"], captured_at=health["captured_at"])),
-                tasks=public_tasks, suggested_blocks=blocks, capacity=capacity, health=health, warnings=warnings)
+                tasks=public_tasks, suggested_blocks=blocks, capacity=capacity, workload=workload,
+                health=health, warnings=warnings, **sequence_output)
