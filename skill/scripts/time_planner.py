@@ -726,6 +726,9 @@ def parser():
     advice = commands.add_parser("advise", help="produce read-only advice from host-fetched TickTick and Health JSON")
     advice.add_argument("--input", type=Path, required=True, help="Minimized read-only integration input JSON")
     advice.add_argument("--calendar-snapshot", type=Path, help="Optional existing calendar snapshot for conflict checking")
+    advice.add_argument("--personalize", action="store_true",
+                        help="Read local busy times, accepted blocks, and matching break rules")
+    advice.add_argument("--scene", help="Context for this personalized run, e.g. a workshop")
     advice.add_argument("--window", nargs=2, action="append", metavar=("START", "END"),
                         help="Explicit RFC3339 availability, repeatable; omitted means task advice only")
     advice.add_argument("--now", metavar="RFC3339", help="As-of time for reproducible offline advice")
@@ -795,10 +798,15 @@ def main(argv=None):
                                          period=args.period, now=timestamp(args.now) if args.now else None)
         elif args.command == "advise":
             from planner_advice import generate_advice
+            from planner_workspace import read_workspace
+            if args.scene is not None and not args.personalize:
+                raise PlannerError("--scene requires --personalize.", "invalid_advice_input")
             response = generate_advice(
                 json_object(args.input), windows=args.window,
                 now=timestamp(args.now) if args.now else None,
                 calendar_snapshot=json_object(args.calendar_snapshot) if args.calendar_snapshot else None,
+                workspace=read_workspace(args.state_dir) if args.personalize else None,
+                scene=args.scene,
             )
         else:
             if args.command == "apply":

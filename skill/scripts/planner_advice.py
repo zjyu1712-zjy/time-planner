@@ -271,7 +271,67 @@ def calendar_events(snapshot, windows, now, warnings):
                         snapshot_start=snapshot["snapshot_start"], snapshot_end=snapshot["snapshot_end"])
 
 
-def generate_advice(payload, *, windows=None, now=None, calendar_snapshot=None):
+def scene_timeline(rows):
+    """Labels only. A scene does not grant availability or reserve time."""
+    if not isinstance(rows, list) or not rows:
+        invalid("scene_windows must be a nonempty list.")
+    timeline = []
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() != {"start", "end", "scene"}:
+            invalid("Each scene window requires start, end and scene.")
+        start, end = instant(row["start"], "scene start"), instant(row["end"], "scene end")
+        if start >= end:
+            invalid("Each scene must end after it starts.")
+        timeline.append((start, end, text_value(row["scene"], "scene")))
+    timeline.sort()
+    if any(left[1] > right[0] for left, right in zip(timeline, timeline[1:])):
+        invalid("Use non-overlapping scene windows.")
+    return timeline
+
+
+def personalized_schedule(workspace, payload, scene, now, zone, segments):
+    from planner_workspace import active_workspace
+    from planner_memory import recall
+
+    if scene is not None:
+        text_value(scene, "scene")
+    timeline = scene_timeline(payload["scene_windows"]) if "scene_windows" in payload else []
+    active = active_workspace(workspace, now, zone.key)
+    reserved = [interval((c["busy_start"], c["busy_end"])) for c in active["background"]
+                if "busy_start" in c]
+    # Absence from a filtered source is not evidence of completion.
+    resolved = {(row["projectId"], row["id"]) for row in payload["ticktick"]["tasks"]
+                if row["status"] in (2, -1)}
+    for item in active["accepted"]:
+        source = item.get("source", {})
+        if (source.get("provider") == "ticktick" and
+                (source["project_id"], source["id"]) in resolved):
+            continue
+        if "start" in item:
+            start, end = interval((item["start"], item["end"]))
+            end = min(end, timestamp(item["expires_at"]))
+            if start < end:
+                reserved.append((start, end))
+
+    def gap_for(start, number):
+        label = next((name for left, right, name in timeline if left <= start < right), scene)
+        matches = recall(workspace, start, zone.key, label, now=now)["matches"]
+        # Provide a trace for the host without copying private text or consent.
+        entry = dict(segment_number=number, matched_ids=[rule["id"] for rule in matches])
+        segments.append(entry)
+        if "sequence_gap_minutes" in payload:
+            return payload["sequence_gap_minutes"]
+        for rule in matches:
+            if "gap_minutes" in rule:
+                entry.update(break_id=rule["id"], gap_minutes=rule["gap_minutes"])
+                return rule["gap_minutes"]
+        return 5
+
+    return merge(reserved), gap_for, timeline
+
+
+def generate_advice(payload, *, windows=None, now=None, calendar_snapshot=None,
+                    workspace=None, scene=None):
     object_value(payload, "Advice input")
     if payload.get("schema") != INPUT_SCHEMA:
         invalid(f"Expected {INPUT_SCHEMA}.")
@@ -300,9 +360,20 @@ def generate_advice(payload, *, windows=None, now=None, calendar_snapshot=None):
     events, calendar = calendar_events(calendar_snapshot, windows, now, warnings)
     blocks, capacity = [], None
     sequence_output = {}
+    reserved, gap_for, timeline = [], None, []
+    if "scene_windows" in payload and (workspace is None or sequence is None or scene is not None):
+        invalid("scene_windows requires a personalized work_sequence without --scene.")
+    if scene is not None and workspace is None:
+        invalid("--scene requires --personalize.")
+    if workspace is not None:
+        sequence_output["personalization"] = dict(segments=[])
+        reserved, gap_for, timeline = personalized_schedule(
+            workspace, payload, scene, now, zone, sequence_output["personalization"]["segments"])
+
     if sequence is not None:
         result = schedule_sequence(sequence, tasks, windows, now, zone, events,
-                                   gap_minutes=payload.get("sequence_gap_minutes", 5))
+                                   gap_minutes=payload.get("sequence_gap_minutes", 5),
+                                   reserved=reserved, gap_for=gap_for, timeline=timeline, scene=scene)
         blocks, capacity = result["suggested_blocks"], result["capacity"]
         sequence_output["work_sequence"] = result["work_sequence"]
         for task in tasks:
@@ -336,7 +407,7 @@ def generate_advice(payload, *, windows=None, now=None, calendar_snapshot=None):
             item["fingerprint"] = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
             internal.append(item)
         plan = build_plan(dict(ok=True, reminders=internal, events=events), windows, now, zone,
-                          task_order=[item["task_id"] for item in internal])
+                          task_order=[item["task_id"] for item in internal], reserved=reserved)
         capacity = plan["capacity"]
         for item in plan["tasks"]:
             task = originals[item["task_id"]]

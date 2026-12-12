@@ -12,6 +12,7 @@ from datetime import UTC, datetime, time, timedelta
 from uuid import uuid4
 
 from planner_core import PlannerError, day, interval, local_timezone, stamp, timestamp
+from planner_memory import recall, validate_memory
 
 STATE_SCHEMA = "time-planner.workspace.v1"
 COMMAND_SCHEMA = "time-planner.workspace-command.v1"
@@ -96,6 +97,7 @@ def validate_context(context):
             fail("Use an expiring background entry for temporary constraints.")
     else:
         fail("Context kind must be background or preference.")
+    validate_memory(context)
 
 
 def validate_draft(draft):
@@ -189,6 +191,8 @@ def state_path(state_dir, *, create=False):
     path = Path(state_dir).expanduser().absolute()
     # Personal records must not be stored even in an ignored subdirectory of a repository.
     resolved = path.resolve()
+    if resolved.is_relative_to(Path(__file__).resolve().parents[1]):
+        fail("Store private records outside the skill installation.", "unsafe_state_dir")
     if any((parent / ".git").exists() for parent in (resolved, *resolved.parents)):
         fail("Store personal workspace data outside Git repositories.", "unsafe_state_dir")
     if create:
@@ -303,9 +307,24 @@ def apply_request(state, request, now, zone):
         pass
     elif action == "context.put":
         previous = find(state["contexts"], request["id"], "context") if "id" in request else None
+        if request.keys() - {"schema", "action", "timezone", "kind", "id", "text", "expires_at",
+                             "remember", "instruction", "busy_start", "busy_end", "scope", "topic",
+                             "gap_minutes"}:
+            fail("Unsupported context field. Put applicability constraints inside scope.")
         context = dict(id=previous["id"] if previous else uuid4().hex,
                        kind=request.get("kind"), text=request.get("text"), timezone=zone.key,
                        created_at=previous["created_at"] if previous else at, updated_at=at)
+        # A wording-only correction must not turn a scoped rule into a global one.
+        # Never inherit consent or its supporting instruction from the previous edit.
+        if previous and "scope" in previous and "scope" not in request:
+            context["timezone"] = previous["timezone"]
+        if previous and "busy_start" in previous and not request.keys() & {"busy_start", "busy_end"}:
+            context.update(busy_start=previous["busy_start"], busy_end=previous["busy_end"])
+        for key in ("topic", "scope", "gap_minutes"):
+            if key in request:
+                context[key] = copy.deepcopy(request[key])
+            elif previous and key in previous:
+                context[key] = copy.deepcopy(previous[key])
         for key in ("expires_at", "remember", "instruction", "busy_start", "busy_end"):
             if key in request:
                 context[key] = request[key]
@@ -429,6 +448,15 @@ def workspace_command(state_dir, request, now=None):
     zone = local_timezone(text(request.get("timezone"), "timezone"))
     now = now_value(now)
     base = dict(ok=True, schema=STATE_SCHEMA, external_mutations=False, generated_at=stamp(now, zone))
+    if action == "patterns":
+        from planner_patterns import suggest_patterns
+        return dict(base, read_only=True,
+                    candidates=suggest_patterns(request.get("observations"), zone.key, now))
+    if action == "recall":
+        state = read_workspace(state_dir)
+        at = timestamp(request["at"]) if "at" in request else now
+        result = recall(state, at, zone.key, request.get("scene"), now=now)
+        return dict(base, read_only=True, revision=state["revision"], at=stamp(at, zone), **result)
     if action == "show":
         state = read_workspace(state_dir)
         return dict(base, read_only=True, revision=state["revision"], workspace=active_workspace(state, now, zone.key))

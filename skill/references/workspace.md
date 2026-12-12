@@ -28,7 +28,7 @@ scripts/planner overview --input /PRIVATE/PATH/sources.json --period week
 
 `--now RFC3339` 用于合成数据的离线验证，日常使用真实当前时间。下方日期与标题均为合成示例。每条 workspace 请求都包含 `schema:"time-planner.workspace-command.v1"`、`action`、IANA `timezone`。
 
-新一轮规划先维护本机记录。`prune` 只清理本机过期数据，不调用应用；返回值已包含当前有效工作区，不必紧接着再调用 show：
+使用本机记录规划时，可用 `prune` 维护工作区。它清理过期记录并返回当前工作区，无需紧接着再调用 `show`。只读、不留记录或跳过记忆时不用 `prune`。
 
 ```json
 {"schema":"time-planner.workspace-command.v1","action":"prune","timezone":"Asia/Shanghai"}
@@ -49,14 +49,14 @@ scripts/planner overview --input /PRIVATE/PATH/sources.json --period week
 只有确定占用才添加成对的 `busy_start` / `busy_end`。长期偏好不填临时到期时间，必须有 `remember:true` 及非空 `instruction`，后者只记录用户真实指令：
 
 ```json
-{"schema":"time-planner.workspace-command.v1","action":"context.put","timezone":"Asia/Shanghai","kind":"preference","text":"上午优先安排写作","remember":true,"instruction":"记住，我上午更适合写作"}
+{"schema":"time-planner.workspace-command.v1","action":"context.put","timezone":"UTC","kind":"preference","text":"优先安排写作","topic":"activity","scope":{"start_time":"08:00","end_time":"11:00"},"remember":true,"instruction":"记住，八点到十一点优先安排写作"}
 ```
 
 更新已有背景或偏好时传真实 `id`；删除本机记录用 `action:"context.remove"` 和 `id`。长期偏好变更也需要明确要记住的意图，不从一条临时反馈推翻原偏好。
 
 ## 草稿、编号与采纳
 
-先用 prune 的返回值读取有效背景、偏好和已采纳安排，再读取所选应用状态。同一轮连续修订复用仍有效的记录和来源，跨天、状态变化或数据过期时刷新。将确定的背景占用、已采纳本机时间块与日历忙碌合并，并从用户可用窗口扣除后给 `advise`。现有 `advise` 不会自行读取工作区；偏好、当天抑制和健康参考由宿主落实。没有可用窗口时继续给排序建议，不制造具体时段。
+`show` 和 `prune` 展示的是记录清单。根据 [记忆与个性化](personalization.md) 用 `recall` 确认当时适用的规则。同一轮修订复用仍有效的来源，跨天、状态变化或数据过期时刷新。`advise --personalize` 会避开确定的背景占用和已采纳的有效时间块，另传日历快照核对日历忙闲。宿主负责把文字偏好、当天抑制和健康参考落实到建议中。没有可用窗口时继续给排序建议，不制造具体时段。
 
 保存草稿时，`items` 顺序必须与准备展示的编号一致；期限按所讨论的今天、本周或用户明确的规划范围设置。每项可只有标题，也可包含时间段或日期；已有应用任务使用 `source` 关联原身份，滴答来源必须带真实 `project_id`。不要为草稿项新建应用任务。
 
@@ -139,7 +139,8 @@ scripts/planner overview --input /PRIVATE/PATH/sources.json --period week
 | backlog | 未定日期的真实任务 |
 | accepted / suggestions | 已采纳本机计划 / 尚未采纳建议 |
 | resolved | 所关联真实任务已完成或取消的本机采纳项 |
-| background / preferences | 有效背景 / 明确保存的偏好 |
+| background / preferences | 无条件限制的有效背景和偏好，省略授权原话 |
+| scoped_context_count | 附带适用条件的记录总数。用 `recall` 查询目标时刻的匹配结果 |
 | sources / warnings | 实际读取范围、时效和缺失信息 |
 
 来源已完成或取消时，关联本机采纳项展示到 resolved，不继续当作待执行；相关未采纳建议也不再推荐，仍不自动改本机历史。真实任务的计划日期已过且尚未完成时仍会保留，只有确认的硬截止才能标为 overdue。

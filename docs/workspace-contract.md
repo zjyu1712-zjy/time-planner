@@ -20,6 +20,8 @@ Input schema `time-planner.workspace-command.v1`, `action`, `timezone`. The modu
 
 - `context.put`: `kind` background|preference, `text`; background requires `expires_at`; preference requires `remember:true` and nonempty verbatim `instruction`. Optional `id` updates a known entry. Background can include a definite `busy_start`/`busy_end`; uncertain plans stay text. No inferred permanent preference.
 - `context.remove`: `id`.
+- `recall` accepts an optional offset-bearing `at` (default now) and exact `scene`. It returns `matches`, fixed `busy` intervals containing that instant and `overridden_ids` without consent text, draft history or external receipts. It never creates the workspace.
+- `patterns` accepts only the supplied `observations` as evidence. Each has `at`, `activity`, `source` and optionally `scene`. Only actual observations and corrections within the last 28 days count, at most once per activity, scene and local date. The result contains `candidates` with `needs_confirmation:true`. This action neither reads nor writes workspace state.
 - `draft.put`: `title`, `expires_at`, `items` in displayed stable order; each item has `title`, optional `source` {provider,id,project_id} (project_id is required for TickTick), optional `start`/`end` or `date`. Generate draft/item IDs and preserve numbered ordering. Every item starts suggested.
 - `draft.select`: `draft_id`, `numbers` unique 1-based displayed numbers; the complete selected set becomes accepted and remaining items suggested. It only updates the private plan. Reject expired drafts and invalid selection without partial writes. Optional `dismiss_numbers` applies same-day suppression atomically alongside selection, creating one undo entry for a compound user instruction.
 - `draft.dismiss`: `draft_id`, `numbers`; suppress by source identity (or normalized title when unsourced) until next local midnight, across regenerated drafts. The external task remains visible.
@@ -29,6 +31,12 @@ Input schema `time-planner.workspace-command.v1`, `action`, `timezone`. The modu
 - `prune`: explicitly discard expired background, drafts and suppressions from the local store and undo snapshots. Every successful local mutation also performs this cleanup; preferences and external receipts remain. There is no background deletion daemon.
 
 `active_workspace` returns `background`, `preferences`, `accepted`, `suggestions`, `suppressed` and related source identifiers. Entries carry draft_id/item_id/number where applicable. Expired background/drafts are inactive; unaccepted drafts do not become overdue tasks. Suppression expires at midnight in the command timezone, including DST. Read-only views immediately stop using expired records. Disk cleanup occurs on `prune` or the next successful local mutation, including expired entries in undo snapshots; this is ordinary local deletion, not a claim of secure erasure or deletion from independent backups.
+
+## Context matching
+
+Optional context fields are `topic`, `scope` and `gap_minutes` (integer 0–1440 with topic `break`). A fixed busy interval cannot carry those fields. An omitted scope is global. A nonempty scope intersects any specified `weekdays` (ISO 1–7), `scene`, inclusive `from_date` and `through_date`, and paired `start_time` and `end_time` (HH:MM, half-open). Overnight rules use the starting date in the rule's timezone. Contexts must be valid at query time and at the target time. A temporary exception wins over a confirmed preference on the same topic. More specific scene, date, time and weekday conditions then win, followed by the latest update. Independent untagged records remain available. Text edits retain existing conditions and require fresh consent for preferences.
+
+The private workspace must reside outside Git and the installed skill. The general overview omits scoped records and consent fields. `scoped_context_count` counts records with conditions regardless of the target date. See [personalization examples](../skill/references/personalization.md).
 
 ## Overview contract
 

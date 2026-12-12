@@ -1,4 +1,5 @@
 import copy
+import json
 import sys
 import tempfile
 import unittest
@@ -46,6 +47,7 @@ class OverviewTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertTrue(value['read_only'])
         self.assertEqual(value['mode'], 'overview_only')
+        self.assertEqual(value['scoped_context_count'], 0)
         self.assertEqual([r['id'] for r in value['backlog']], ['one'])
         self.assertNotIn('operations', value)
         self.assertNotIn('plan_version', value)
@@ -167,6 +169,34 @@ class OverviewTests(unittest.TestCase):
         self.workspace = read_workspace(self.path)
         self.assertEqual(self.overview(data())['background'], [])
         self.assertEqual(len(self.overview(data(), period='week')['background']), 1)
+
+    def test_overview_counts_scoped_contexts_without_disclosing_them_or_consent(self):
+        def put(kind, text, **fields):
+            request = dict(schema='time-planner.workspace-command.v1', timezone='Asia/Shanghai',
+                           action='context.put', kind=kind, text=text, **fields)
+            if kind == 'preference':
+                request.update(remember=True, instruction='Private authorization')
+            return workspace_command(self.path, request, now=timestamp(NOW))['context']['id']
+
+        put('preference', 'Regular break', topic='break', gap_minutes=7)
+        put('background', 'Short day', expires_at='2030-06-06T00:00:00+08:00')
+        preference_id = put('preference', 'Private preference', scope={'scene': 'Closed studio'})
+        background_id = put('background', 'Private background', scope={'weekdays': [3]},
+                            expires_at='2030-06-05T11:00:00+08:00')
+        self.workspace = read_workspace(self.path)
+        before = copy.deepcopy(self.workspace)
+        for period in ('today', 'week'):
+            result = self.overview(data(), period=period)
+            self.assertEqual(result['scoped_context_count'], 2)
+            self.assertEqual([row['text'] for row in result['preferences']], ['Regular break'])
+            self.assertEqual(result['preferences'][0]['gap_minutes'], 7)
+            self.assertEqual([row['text'] for row in result['background']], ['Short day'])
+            output = json.dumps(result)
+            for private in ('Private', 'Closed studio', preference_id, background_id, 'remember', 'instruction'):
+                self.assertNotIn(private, output)
+        after = generate_overview(data(), self.workspace, now=timestamp('2030-06-05T11:00:00+08:00'))
+        self.assertEqual(after['scoped_context_count'], 1)
+        self.assertEqual(self.workspace, before)
 
     def test_local_date_uses_draft_timezone_when_view_timezone_changes(self):
         workspace_command(self.path, dict(schema='time-planner.workspace-command.v1',

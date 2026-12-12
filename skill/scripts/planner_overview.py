@@ -8,6 +8,8 @@ from planner_core import PlannerError, day, local_timezone, stamp, timestamp
 INPUT_SCHEMA = 'time-planner.overview-input.v1'
 OUTPUT_SCHEMA = 'time-planner.overview.v1'
 PROVIDERS = ('ticktick', 'apple_calendar', 'apple_reminders')
+CONTEXT_FIELDS = ('id', 'kind', 'text', 'timezone', 'created_at', 'updated_at', 'topic',
+                  'gap_minutes', 'expires_at', 'busy_start', 'busy_end')
 
 
 def invalid(message):
@@ -261,12 +263,20 @@ def generate_overview(value, workspace, period='today', now=None):
                         local['resolved'].append(record)
                     continue
             local[name].append(record)
-    background = [entry for entry in active['background']
-                  if entry.get('busy_start') is None
-                  or (instant(entry['busy_start'], 'busy_start') < end
-                      and instant(entry['busy_end'], 'busy_end') > start)]
+    # A day or week has no single scene or target time. Use recall for scoped rules.
+    local['scoped_context_count'] = 0
+    for name in ('background', 'preferences'):
+        local[name] = []
+        for entry in active[name]:
+            if 'scope' in entry:
+                local['scoped_context_count'] += 1
+                continue
+            if 'busy_start' in entry and (instant(entry['busy_start'], 'busy_start') >= end
+                                          or instant(entry['busy_end'], 'busy_end') <= start):
+                continue
+            local[name].append({key: entry[key] for key in CONTEXT_FIELDS if key in entry})
     return dict(ok=True, schema=OUTPUT_SCHEMA, mode='overview_only', read_only=True,
                 generated_at=stamp(now, zone), timezone=zone_name,
                 period=dict(name=period, start=stamp(start, zone), end=stamp(end, zone)),
-                **groups, **local, background=background, preferences=active['preferences'],
+                **groups, **local,
                 sources=[states[p] for p in PROVIDERS], warnings=warnings)

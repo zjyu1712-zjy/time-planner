@@ -298,12 +298,13 @@ def block_operations(task, wanted, editable, zone):
     return operations, [delete_operation(event) for _, _, event in remaining]
 
 
-def build_plan(snapshot, windows, now, zone, *, task_order=None):
+def build_plan(snapshot, windows, now, zone, *, task_order=None, reserved=()):
     tasks, events = records(snapshot)
     known = {task["task_id"] for task in tasks}
     editable = {task_id: [] for task_id in known}
     preserved = {task_id: [] for task_id in known}
-    busy = []
+    # Deduct local reservations inside each original window, keeping its single reserve budget.
+    busy = list(reserved)
     for start, end, event in events:
         task_id = event.get("task_id")
         owned = event["managed"] and task_id in known

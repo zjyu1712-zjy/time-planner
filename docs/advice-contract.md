@@ -2,6 +2,14 @@
 
 The host agent reads connected TickTick and Health tools, writes a minimized private JSON input, and runs `planner advise --input PATH`. This command performs no network or native-app call, creates no runtime state, and prints advice JSON to stdout. Existing Apple write commands remain separate. Advice cannot be passed to `apply`.
 
+## Optional local personalization
+
+For a hard location or context requirement, set `required_scene` on a sequence unit and supply its scene timeline or a single scene. The entire segment must fit within the named scene, availability and any confirmed deadline. Otherwise `insufficient_scene_capacity` stops the sequence. The output omits the scene label. A soft habit alone never implies this restriction.
+
+`--personalize` enables read-only workspace access. Both scheduling modes exclude confirmed background reservations and accepted timed blocks until draft expiry. Explicitly completed or cancelled TickTick identities in this snapshot release their linked reservations. Missing identities do not. No extra calendar buffer is applied to these local times.
+
+For `work_sequence`, use a single `--scene NAME` or input `scene_windows`, a nonempty array of non-overlapping objects with `scene`, `start` and `end` (offset-bearing timestamps). Scene labels never grant availability. Each segment uses its actual start, with half-open scene boundaries. Explicit `sequence_gap_minutes` wins over matched `break` rules, then the default of five minutes applies. `personalization.segments` reports the segment number, matched IDs and optional break ID and duration without copying rule text or the scene timeline. The host uses [recall](workspace-contract.md) for text-based choices before supplying an order. Personalization never reorders an explicit sequence.
+
 ## Input
 
 ```json
