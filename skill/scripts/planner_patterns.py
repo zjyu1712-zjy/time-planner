@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 from planner_core import PlannerError, local_timezone, nonempty, timestamp
 
 EVIDENCE = ("actual", "correction")
-SOURCES = EVIDENCE + ("planned", "accepted", "checked")
+SOURCES = EVIDENCE + ("planned", "accepted", "checked", "chat_timestamp",
+                      "calendar", "inferred", "focus_timestamp")
 WINDOW = timedelta(days=28)
 
 
@@ -16,10 +17,12 @@ def _invalid(message):
 
 def _observation(row, index):
     label = f"observations item {index}"
-    if not isinstance(row, dict) or row.keys() - {"at", "activity", "source", "scene"}:
-        _invalid(f"{label} must contain only at, activity, source and optional scene.")
+    if not isinstance(row, dict) or row.keys() - {"at", "activity", "source", "scene", "basis"}:
+        _invalid(f"{label} must contain only at, activity, source and optional scene and basis.")
     if row.get("source") not in SOURCES:
         _invalid(f"{label} source must be one of {', '.join(SOURCES)}.")
+    if "basis" in row and row["basis"] not in ("self_report", "timestamp", "inferred"):
+        _invalid(f"{label} has an invalid basis.")
     try:
         activity = nonempty(row.get("activity"), f"{label} activity").strip()
         scene = nonempty(row["scene"], f"{label} scene").strip() if "scene" in row else ""
@@ -40,13 +43,17 @@ def _suggestion(activity, scope, sources):
                 source_counts=counts, needs_confirmation=True)
 
 
-def _group_days(observations, zone, now):
+def _group_days(observations, zone, now, require_report):
     # Use absolute instants so different offsets for the same event cannot
     # disguise contradictions. Other times in the same day remain independent.
     slots = defaultdict(dict)
     for index, row in enumerate(observations, 1):
         at, activity, source, scene = _observation(row, index)
         if source not in EVIDENCE or not timedelta(0) <= now - at <= WINDOW:
+            continue
+        # Unqualified legacy records still support raw analysis. They cannot
+        # trigger a prompt, even if a caller classified a chat time as actual.
+        if (require_report or "basis" in row) and row.get("basis") != "self_report":
             continue
         slots[at].setdefault(source, set()).add((activity, scene))
 
@@ -68,9 +75,11 @@ def _group_days(observations, zone, now):
     return groups
 
 
-def suggest_patterns(observations, timezone, now):
+def suggest_patterns(observations, timezone, now, *, require_report=False):
     """Return proposals only, from the last 28 elapsed days including both endpoints.
 
+    Validate every row. Only actuals and corrections contribute to counts
+    or participate in resolving conflicts at the same instant.
     Count each local date once per activity and scene, preferring corrections.
     A tie between observations at the same instant is discarded unless
     a unique correction resolves it. Keep scene evidence in that scene and
@@ -88,7 +97,7 @@ def suggest_patterns(observations, timezone, now):
     except PlannerError:
         _invalid("timezone must be a valid IANA timezone name.")
     try:
-        groups = _group_days(observations, zone, now.astimezone(UTC))
+        groups = _group_days(observations, zone, now.astimezone(UTC), require_report)
     except OverflowError:
         _invalid("Date-time is out of range in the requested timezone.")
     result = []

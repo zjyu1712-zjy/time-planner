@@ -13,6 +13,8 @@ from planner_patterns import suggest_patterns
 
 NOW = datetime.fromisoformat("2030-06-24T20:00:00+08:00")
 ZONE = "Asia/Shanghai"
+IGNORED_SOURCES = ("planned", "accepted", "checked", "chat_timestamp", "calendar",
+                   "inferred", "focus_timestamp")
 
 
 def row(day, **fields):
@@ -28,10 +30,25 @@ class PatternTests(unittest.TestCase):
                  source_counts={"actual": 2, "correction": 0}, needs_confirmation=True)
         ])
 
-    def test_no_assumed_evidence_from_plans_agreement_or_checkmarks(self):
-        for source in ("planned", "accepted", "checked"):
+    def test_repeated_context_cannot_establish_a_pattern_even_with_one_actual(self):
+        for source in IGNORED_SOURCES:
             with self.subTest(source=source):
-                self.assertEqual(suggest_patterns([row(3), row(10, source=source)], ZONE, NOW), [])
+                context = [row(day, source=source) for day in (10, 10, 17)]
+                self.assertEqual(suggest_patterns(context, ZONE, NOW), [])
+                self.assertEqual(suggest_patterns([row(3), *context], ZONE, NOW), [])
+
+    def test_context_cannot_inflate_counts_or_change_a_corrected_slot(self):
+        rows = [row(3), row(3, activity="检测音响", source="correction"),
+                row(10, activity="检测音响")]
+        for source in IGNORED_SOURCES:
+            rows.extend([row(3, source=source, at="2030-06-03T02:00:00Z"),
+                         row(10, source=source, scene="展厅甲"),
+                         row(17, source=source, activity="检测音响")])
+        for observations in (rows, rows[::-1]):
+            self.assertEqual(suggest_patterns(observations, ZONE, NOW), [
+                dict(activity="检测音响", scope={"weekdays": [1]}, days=2,
+                     source_counts={"actual": 1, "correction": 1}, needs_confirmation=True)
+            ])
 
     def test_corrections_win_once_per_local_day_regardless_of_input_order(self):
         rows = [row(3, at="2030-06-02T16:30:00Z", source="correction"),
@@ -129,6 +146,7 @@ class PatternTests(unittest.TestCase):
                     row(3, source="planned", note="unexpected"),
                     row(3, activity="a" * 81), row(3, activity="line\nbreak"),
                     row(3, source="other"), row(3, source=["actual"])]
+        bad_rows.extend(row(3, source=source, at="invalid") for source in IGNORED_SOURCES)
         for field in ("activity", "scene"):
             for value in (None, 123, "", "  ", "a\x00b"):
                 bad_rows.append(row(3, **{field: value}))

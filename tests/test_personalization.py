@@ -94,6 +94,105 @@ class PersonalizationTests(unittest.TestCase):
                          instruction="Remember this", success=False)
         self.assertFalse(self.state.exists())
 
+    @staticmethod
+    def reports(scene, activity="Proof"):
+        return [dict(at=f"2032-02-{day}T08:30:00Z", scene=scene, activity=activity,
+                     source="actual", basis="self_report") for day in (13, 20, 27)]
+
+    @staticmethod
+    def target(scene, **options):
+        return dict(at="2032-03-05T08:30:00Z", scene=scene, needs_decision=True) | options
+
+    def test_review_is_quiet_by_default_and_never_treats_coincidence_as_evidence(self):
+        reports = self.reports("studio")
+        target = self.target("studio")
+        for data, selected in [
+            (reports, {"scene": "studio", "at": target["at"]}),
+            (reports, self.target("studio", needs_decision=False)),
+            (reports, self.target("hall")),
+            (reports, self.target("studio", at="2032-03-06T08:30:00Z")),
+            (reports, self.target("studio", at="2032-03-05T05:00:00Z")),
+            ([dict(o, source="chat_timestamp") for o in reports], target),
+            ([{k: v for k, v in o.items() if k != "basis"} for o in reports], target),
+            ([dict(o, basis="timestamp") for o in reports], target),
+            ([{k: v for k, v in o.items() if k != "scene"} for o in reports], target),
+        ]:
+            result = self.command("review", observations=data, targets=[selected])
+            self.assertIsNone(result["candidate"])
+            self.assertTrue(result["read_only"])
+            self.assertFalse(result["external_mutations"])
+        self.assertFalse(self.state.exists())
+
+    def test_review_returns_only_one_new_decision_and_hides_saved_text(self):
+        scenes = ["room-%d" % i for i in range(12)]
+        targets = [self.target(s) for s in scenes]
+        observations = [dict(o, at=o["at"].replace("08:30", f"{i:02d}:15"))
+                        for i, scene in enumerate(scenes) for o in self.reports(scene)]
+        self.remember("Private standing rule", topic="activity", scope={"scene": scenes[0]})
+        self.command("context.put", kind="background", topic="activity", text="Private exception",
+                     scope={"scene": scenes[1]}, expires_at="2032-03-05T12:00:00Z")
+        before = (self.state / "workspace.json").read_bytes()
+        result = self.command("review", observations=observations, targets=targets)
+        self.assertEqual(result["candidate"]["scope"]["scene"], scenes[2])
+        self.assertTrue(result["candidate"]["needs_confirmation"])
+        self.assertEqual(result["candidate"]["days"], 3)
+        for term in ("Private", "consent", "room-11", "observations", "workspace.json"):
+            self.assertNotIn(term, json.dumps(result))
+        self.assertNotIn("candidates", result)
+        self.assertEqual(before, (self.state / "workspace.json").read_bytes())
+
+    def test_review_skips_busy_accepted_and_ambiguous_choices(self):
+        reports = self.reports("press")
+        other = [dict(o, at=o["at"].replace("08:30", "10:30")) for o in self.reports("press", "Sort")]
+        targets = [self.target("press")]
+        self.assertIsNone(self.command("review", observations=reports + other, targets=targets)["candidate"])
+        self.command("context.put", kind="background", text="Busy", expires_at="2032-03-05T09:00:00Z",
+                     busy_start="2032-03-05T08:00:00Z", busy_end="2032-03-05T09:00:00Z")
+        self.assertIsNone(self.command("review", observations=reports, targets=targets)["candidate"])
+        targets = [self.target("press", at="2032-03-05T09:00:00Z")]
+        draft = self.command("draft.put", title="Local", expires_at="2032-03-05T11:00:00Z",
+                             items=[dict(title="Delivery", start="2032-03-05T09:00:00Z",
+                                         end="2032-03-05T09:30:00Z")])
+        self.assertIsNotNone(self.command("review", observations=reports, targets=targets)["candidate"])
+        self.command("draft.select", draft_id=draft["draft"]["id"], numbers=[1])
+        self.assertIsNone(self.command("review", observations=reports, targets=targets)["candidate"])
+
+    def test_review_checks_all_inputs_and_never_writes(self):
+        reports = self.reports("press")
+        valid = self.target("press")
+        for invalid in (None, {}, [], [valid, self.target("press", needs_decision="yes")],
+                        [valid, self.target("press", scene_name="archive")],
+                        [dict(at="yesterday")]):
+            self.command("review", observations=reports, targets=invalid, success=False)
+        self.assertFalse(self.state.exists())
+
+    def test_one_temporary_change_across_scenes_preserves_exceptions_and_long_term_rules(self):
+        defaults = {"studio": "Proof", "shop": "Sort", "gallery": "Lights"}
+        for scene, activity in defaults.items():
+            self.remember(activity, topic="activity", scope={"scene": scene})
+        before = self.command("show")["workspace"]["preferences"]
+        # This week: check supplies everywhere except the gallery.
+        for scene in defaults.keys() - {"gallery"}:
+            self.command("context.put", kind="background", topic="activity", text="Supplies",
+                         scope={"scene": scene}, expires_at="2032-03-08T00:00:00Z")
+        for scene, activity in defaults.items():
+            current = self.command("recall", scene=scene, at=NOW)["matches"]
+            self.assertEqual([r["text"] for r in current], ["Lights" if scene == "gallery" else "Supplies"])
+            next_week = self.command("recall", scene=scene, at="2032-03-08T00:00:00Z")["matches"]
+            self.assertEqual([r["text"] for r in next_week], [activity])
+        self.assertEqual(self.command("show")["workspace"]["preferences"], before)
+
+    def test_review_applies_local_weekday_and_ignores_expired_overrides(self):
+        self.command("context.put", kind="background", topic="activity", text="One-off",
+                     scope={"scene": "press"}, expires_at="2032-03-05T07:00:00Z")
+        reports = self.reports("press")
+        for row in reports:
+            row["at"] = row["at"].replace("08:30", "23:30")
+        result = self.run_cli("workspace", dict(schema="time-planner.workspace-command.v1",
+                              timezone="Europe/Paris", action="review", observations=reports,
+                              targets=[self.target("press", at="2032-03-05T23:30:00Z")]))
+        self.assertEqual(result["candidate"]["scope"]["weekdays"], [6])
+
     def test_mixed_scenes_match_actual_block_starts_without_disclosing_the_timetable(self):
         studio = self.remember("Drying", topic="break", gap_minutes=15,
                                scope={"weekdays": [5], "scene": "studio"})

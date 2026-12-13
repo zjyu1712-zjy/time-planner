@@ -440,6 +440,49 @@ def write_state(path, state):
         staged.unlink(missing_ok=True)
 
 
+def review_activity(state, request, now, zone):
+    """Return at most one suggestion for an unresolved decision, never a profile."""
+    from planner_patterns import suggest_patterns
+
+    targets = request.get("targets")
+    if not isinstance(targets, list) or not targets:
+        fail("review requires a nonempty list of targets.")
+    pending = []
+    for target in targets:
+        if not isinstance(target, dict) or target.keys() - {"at", "scene", "needs_decision"}:
+            fail("Expected a target with at, optional scene and needs_decision.")
+        required = target.get("needs_decision", False)
+        if type(required) is not bool:
+            fail("needs_decision must be a boolean.")
+        scene = text(target["scene"], "scene").strip() if "scene" in target else None
+        try:
+            at = timestamp(target.get("at"))
+            weekday = at.astimezone(zone).isoweekday()
+        except (PlannerError, OverflowError):
+            fail("Each review target requires an offset-bearing timestamp.")
+        if required and at >= now:
+            pending.append((at, weekday, scene))
+
+    candidates = suggest_patterns(request.get("observations"), zone.key, now, require_report=True)
+    if not candidates or not pending:
+        return None
+    accepted = active_workspace(state, now, zone.key)["accepted"]
+    for at, weekday, scene in pending:
+        # Never transfer a weekday-only observation into a particular scene.
+        choices = [c for c in candidates if c["scope"].get("scene") == scene
+                   and ("weekdays" not in c["scope"] or weekday in c["scope"]["weekdays"])]
+        if len(choices) != 1:
+            continue
+        known = recall(state, at, zone.key, scene, now=now)
+        if known["busy"] or any(r.get("topic") == "activity" for r in known["matches"]):
+            continue
+        if any("start" in item and timestamp(item["start"]) <= at < timestamp(item["end"])
+               and at < timestamp(item["expires_at"]) for item in accepted):
+            continue
+        return choices[0]
+    return None
+
+
 def workspace_command(state_dir, request, now=None):
     object_value(request, "request")
     if request.get("schema") != COMMAND_SCHEMA:
@@ -452,6 +495,10 @@ def workspace_command(state_dir, request, now=None):
         from planner_patterns import suggest_patterns
         return dict(base, read_only=True,
                     candidates=suggest_patterns(request.get("observations"), zone.key, now))
+    if action == "review":
+        state = read_workspace(state_dir)
+        return dict(base, read_only=True, revision=state["revision"],
+                    candidate=review_activity(state, request, now, zone))
     if action == "recall":
         state = read_workspace(state_dir)
         at = timestamp(request["at"]) if "at" in request else now

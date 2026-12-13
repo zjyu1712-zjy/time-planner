@@ -1,4 +1,4 @@
 interface:
   display_name: "时间规划助手"
-  short_description: "按星期、时段和场景匹配已确认的习惯，把任务分段安排，仅按明确指令写入应用"
-  default_prompt: "用 $time-planner 结合当前目标和适用的偏好规划时间，把大任务分段安排，说明哪些条件影响了选择，先不修改应用。"
+  short_description: "沿用确认过的习惯规划时间，支持一句话改多处，仅按明确指令写入应用"
+  default_prompt: "用 $time-planner 结合已有偏好直接安排时间，大任务分段推进。修改计划时只告诉我哪些地方变了，先不修改应用。"
